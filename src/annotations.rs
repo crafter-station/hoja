@@ -146,10 +146,7 @@ struct VersionEnvelope {
 }
 
 pub fn annotations_dir() -> Result<PathBuf> {
-    let base = dirs::data_local_dir()
-        .or_else(dirs::cache_dir)
-        .context("could not determine local data directory")?;
-    Ok(base.join("hoja").join("annotations"))
+    crate::paths::annotations_root()
 }
 
 pub fn doc_hash(doc_key: &str) -> String {
@@ -648,12 +645,295 @@ pub fn load_all_layers(
     (human, layers, warnings)
 }
 
+#[allow(dead_code)]
 pub fn write_markdown_export(dir: &Path, doc_key: &str, s: &AnnotationStore) -> Result<PathBuf> {
     fs::create_dir_all(dir)
         .with_context(|| format!("could not create annotations directory {}", dir.display()))?;
     let path = markdown_export_path(dir, doc_key);
     write_atomic(&path, s.to_markdown().as_bytes())?;
     Ok(path)
+}
+
+#[allow(dead_code)]
+pub struct ExportMeta<'a> {
+    pub title: &'a str,
+    pub state_key: &'a str,
+    pub created_ymd: &'a str,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExportOptions {
+    pub obsidian: bool,
+    pub include_agent: bool,
+}
+
+#[allow(dead_code)]
+pub fn source_link_for_key(state_key: &str) -> String {
+    if let Some(id) = state_key.strip_prefix("arxiv:") {
+        return format!("https://arxiv.org/abs/{id}");
+    }
+    if let Some(url) = state_key.strip_prefix("url:") {
+        return crate::source::redact_url(url);
+    }
+    state_key.to_string()
+}
+
+fn export_state_key(state_key: &str) -> String {
+    match state_key.strip_prefix("url:") {
+        Some(url) => format!("url:{}", crate::source::redact_url(url)),
+        None => state_key.to_string(),
+    }
+}
+
+fn plain_date(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_digit() || ch == '-' {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().to_string();
+    if trimmed.is_empty() {
+        "unknown".to_string()
+    } else {
+        trimmed
+    }
+}
+
+#[allow(dead_code)]
+pub fn yaml_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{2014}' => out.push_str(" - "),
+            ch if ch.is_control() => out.push(' '),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[allow(dead_code)]
+pub fn obsidian_escape(s: &str) -> String {
+    let cleaned = term_text::sanitize_multiline(s);
+    let mut out = String::with_capacity(cleaned.len() + 16);
+    for (index, line) in cleaned.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let escaped = escape_inline(line);
+        out.push_str(&escape_line_start(&escaped));
+    }
+    out
+}
+
+fn escape_inline(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => {
+                out.push_str("\\\\");
+                i += 1;
+            }
+            '!' if chars[i + 1..].starts_with(&['[']) => {
+                out.push_str("\\![");
+                i += 2;
+            }
+            '[' if chars[i + 1..].starts_with(&['[']) => {
+                out.push_str("\\[[");
+                i += 2;
+            }
+            ']' if chars[i + 1..].starts_with(&[']']) => {
+                out.push_str("\\]]");
+                i += 2;
+            }
+            '%' if chars[i + 1..].starts_with(&['%']) => {
+                out.push_str("\\%\\%");
+                i += 2;
+            }
+            '`' => {
+                out.push_str("\\`");
+                i += 1;
+            }
+            '~' => {
+                out.push_str("\\~");
+                i += 1;
+            }
+            '\u{2014}' => {
+                out.push_str(" - ");
+                i += 1;
+            }
+            '<' => {
+                out.push_str("&lt;");
+                i += 1;
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn escape_line_start(line: &str) -> String {
+    let content = line.trim_start_matches([' ', '\t']);
+    if !(content.starts_with('#') || content.starts_with("---")) {
+        return line.to_string();
+    }
+    let indent = &line[..line.len() - content.len()];
+    format!("{indent}\\{content}")
+}
+
+#[allow(dead_code)]
+pub fn utc_ymd(ms: u64) -> String {
+    let (year, month, day) = civil_from_days((ms / 86_400_000) as i64);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+#[allow(dead_code)]
+pub fn to_obsidian_markdown(
+    meta: &ExportMeta<'_>,
+    human: &AnnotationStore,
+    agents: &[(String, AnnotationStore)],
+    opts: &ExportOptions,
+) -> String {
+    let mut entries: Vec<ExportEntry<'_>> = human
+        .sorted()
+        .into_iter()
+        .map(|item| ExportEntry { item, by: None })
+        .collect();
+    if opts.include_agent {
+        for (slug, store) in agents {
+            entries.extend(store.sorted().into_iter().map(|item| ExportEntry {
+                item,
+                by: Some(slug.as_str()),
+            }));
+        }
+    }
+    entries.sort_by_key(|entry| entry.item.page);
+
+    let title = if meta.title.trim().is_empty() {
+        "document"
+    } else {
+        meta.title.trim()
+    };
+    let mut out = String::new();
+    if opts.obsidian {
+        out.push_str("---\n");
+        out.push_str("type: literature-note\n");
+        out.push_str(&format!("title: {}\n", yaml_quote(title)));
+        out.push_str(&format!(
+            "source: {}\n",
+            yaml_quote(&source_link_for_key(meta.state_key))
+        ));
+        out.push_str(&format!("created: {}\n", plain_date(meta.created_ymd)));
+        out.push_str("tags: [hoja, reading]\n");
+        out.push_str(&format!(
+            "hoja_key: {}\n",
+            yaml_quote(&export_state_key(meta.state_key))
+        ));
+        out.push_str(&format!("annotations: {}\n", entries.len()));
+        out.push_str("---\n\n");
+    }
+    out.push_str(&format!("# {}\n", obsidian_escape(title)));
+    if entries.is_empty() {
+        out.push_str("\nNo annotations yet.\n");
+        return out;
+    }
+    let mut current_page = None;
+    for entry in &entries {
+        if current_page != Some(entry.item.page) {
+            out.push_str(&format!(
+                "\n## Page {}\n",
+                entry.item.page.saturating_add(1)
+            ));
+            current_page = Some(entry.item.page);
+        }
+        out.push('\n');
+        out.push_str(&render_export_entry(entry));
+        out.push('\n');
+    }
+    out
+}
+
+struct ExportEntry<'a> {
+    item: &'a Annotation,
+    by: Option<&'a str>,
+}
+
+fn render_export_entry(entry: &ExportEntry<'_>) -> String {
+    let by = entry
+        .by
+        .map(|slug| format!(" (by {})", obsidian_escape(slug)))
+        .unwrap_or_default();
+    let quote = obsidian_escape(&entry.item.quote);
+    let note = obsidian_escape(&entry.item.note);
+    let note = note.trim();
+    match entry.item.kind {
+        AnnotKind::Highlight => {
+            let mut lines: Vec<String> = quote
+                .split('\n')
+                .map(|line| {
+                    if line.is_empty() {
+                        ">".to_string()
+                    } else {
+                        format!("> {line}")
+                    }
+                })
+                .collect();
+            while lines.last().is_some_and(|line| line == ">") {
+                lines.pop();
+            }
+            if note.is_empty() {
+                if let Some(last) = lines.last_mut() {
+                    last.push_str(&by);
+                } else {
+                    return format!("(region){by}");
+                }
+                return lines.join("\n");
+            }
+            let mut block = lines.join("\n");
+            if !block.is_empty() {
+                block.push_str("\n\n");
+            }
+            block.push_str(note);
+            block.push_str(&by);
+            block
+        }
+        AnnotKind::Note => {
+            let text = if note.is_empty() {
+                "(empty note)"
+            } else {
+                note
+            };
+            format!("- {text}{by}")
+        }
+    }
 }
 
 impl AnnotationStore {
@@ -2649,5 +2929,276 @@ mod tests {
         assert!(!store.contains_equivalent(0, AnnotStyle::Underline, &[]));
         let shifted = vec![rect(0.10, 0.30, 0.75, 0.33), rect(0.12, 0.36, 0.80, 0.38)];
         assert!(!store.contains_equivalent(0, AnnotStyle::Underline, &shifted));
+    }
+
+    fn export_store() -> AnnotationStore {
+        let mut store = AnnotationStore::new("Attention Is All You Need", 2);
+        store.add(
+            0,
+            AnnotKind::Highlight,
+            HighlightColor::Amber,
+            rect(0.1, 0.1, 0.5, 0.2),
+            "hello world",
+            "important",
+            1,
+        );
+        store
+    }
+
+    #[test]
+    fn obsidian_frontmatter_golden() {
+        let meta = ExportMeta {
+            title: "Attention Is All You Need",
+            state_key: "arxiv:1706.03762",
+            created_ymd: "2024-02-29",
+        };
+        let out = to_obsidian_markdown(
+            &meta,
+            &export_store(),
+            &[],
+            &ExportOptions {
+                obsidian: true,
+                include_agent: false,
+            },
+        );
+        let expected = "---\n\
+type: literature-note\n\
+title: \"Attention Is All You Need\"\n\
+source: \"https://arxiv.org/abs/1706.03762\"\n\
+created: 2024-02-29\n\
+tags: [hoja, reading]\n\
+hoja_key: \"arxiv:1706.03762\"\n\
+annotations: 1\n\
+---\n\
+\n\
+# Attention Is All You Need\n\
+\n\
+## Page 1\n\
+\n\
+> hello world\n\
+\n\
+important\n";
+        assert_eq!(out, expected);
+        assert!(!out.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn obsidian_export_empty_and_plain() {
+        let meta = ExportMeta {
+            title: "Doc",
+            state_key: "doc:abc",
+            created_ymd: "1970-01-01",
+        };
+        let plain = to_obsidian_markdown(
+            &meta,
+            &AnnotationStore::new("Doc", 1),
+            &[],
+            &ExportOptions::default(),
+        );
+        assert_eq!(plain, "# Doc\n\nNo annotations yet.\n");
+        assert!(!plain.contains("---"));
+    }
+
+    #[test]
+    fn obsidian_escape_neutralizes_injection() {
+        let raw = "```dataviewjs\n![[secret]]\n[[wikilink]]\n%%comment%%\n---\n# heading\n<tag> and \u{2014} dash";
+        let out = obsidian_escape(raw);
+        assert!(!out.contains("```"), "{out}");
+        assert!(out.contains("\\`\\`\\`dataviewjs"), "{out}");
+        assert!(!out.contains("![[secret]]"), "{out}");
+        assert!(out.contains("\\![[secret"), "{out}");
+        assert!(!out.contains("[[wikilink]]"), "{out}");
+        assert!(out.contains("\\[[wikilink"), "{out}");
+        assert!(!out.contains("%%comment%%"), "{out}");
+        assert!(out.contains("\\%\\%comment"), "{out}");
+        assert!(!out.contains("<tag>"), "{out}");
+        assert!(out.contains("&lt;tag>"), "{out}");
+        assert!(out.contains("\\---"), "{out}");
+        assert!(out.contains("\\# heading"), "{out}");
+        assert!(!out.contains('\u{2014}'), "{out}");
+        assert!(out.contains('\n'), "{out}");
+        assert_eq!(obsidian_escape("\x1b[31mred\x1b[0m"), "red");
+        assert_eq!(obsidian_escape("a\u{202e}b"), "ab");
+    }
+
+    fn unescaped_count(text: &str, marker: char) -> usize {
+        let mut count = 0;
+        for (index, ch) in text.char_indices() {
+            if ch == marker && !text[..index].ends_with('\\') {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn obsidian_escape_neutralizes_images_and_dataview() {
+        let image = obsidian_escape("![tracker](https://evil/p.png)");
+        assert_eq!(image, "\\![tracker](https://evil/p.png)");
+
+        let embed = obsidian_escape("![[secret]]");
+        assert!(!embed.contains("![[secret]]"), "{embed}");
+        assert!(embed.starts_with("\\![["), "{embed}");
+
+        let inline = obsidian_escape("`= dv.current()`");
+        assert_eq!(inline, "\\`= dv.current()\\`");
+        assert_eq!(unescaped_count(&inline, '`'), 0);
+
+        let fence = obsidian_escape("~~~dataviewjs\nalert(1)\n~~~");
+        assert_eq!(fence, "\\~\\~\\~dataviewjs\nalert(1)\n\\~\\~\\~");
+        assert_eq!(unescaped_count(&fence, '~'), 0);
+        assert!(!fence.contains("```"), "{fence}");
+
+        let ticks = obsidian_escape("``inline``");
+        assert_eq!(ticks, "\\`\\`inline\\`\\`");
+        assert_eq!(unescaped_count(&ticks, '`'), 0);
+    }
+
+    #[test]
+    fn obsidian_export_escapes_body_injection() {
+        let meta = ExportMeta {
+            title: "Doc",
+            state_key: "doc:abc",
+            created_ymd: "1970-01-01",
+        };
+        let mut store = AnnotationStore::new("Doc", 1);
+        store.add(
+            0,
+            AnnotKind::Highlight,
+            HighlightColor::Amber,
+            rect(0.1, 0.1, 0.5, 0.2),
+            "see [[wikilink]] and ![[secret]] in %%comment%% <script>",
+            "note \u{2014} line\n---\n# nope",
+            1,
+        );
+        let out = to_obsidian_markdown(
+            &meta,
+            &store,
+            &[],
+            &ExportOptions {
+                obsidian: true,
+                include_agent: false,
+            },
+        );
+        assert!(!out.contains("[[wikilink]]"), "{out}");
+        assert!(!out.contains("![[secret]]"), "{out}");
+        assert!(!out.contains("%%comment%%"), "{out}");
+        assert!(!out.contains("<script>"), "{out}");
+        assert!(!out.contains('\u{2014}'), "{out}");
+        let body = out
+            .split_once("\n---\n")
+            .map(|(_, body)| body)
+            .unwrap_or(&out);
+        assert!(!body.contains("<script>"), "{body}");
+        assert!(!body.contains("[[wikilink]]"), "{body}");
+        assert!(!body.contains('\u{2014}'), "{body}");
+    }
+
+    #[test]
+    fn obsidian_export_gates_agent_marks() {
+        let meta = ExportMeta {
+            title: "Paper \u{2014} Draft",
+            state_key: "url:https://example.com/a.pdf?token=secret",
+            created_ymd: "1970-01-01",
+        };
+        let mut human = AnnotationStore::new("Paper", 1);
+        human.add(
+            0,
+            AnnotKind::Note,
+            HighlightColor::Sky,
+            point(0.2, 0.2),
+            "",
+            "human note",
+            1,
+        );
+        let mut agent = AnnotationStore::new("Paper", 1);
+        agent.add_styled(
+            0,
+            AnnotKind::Note,
+            AnnotStyle::Highlight,
+            HighlightColor::Mint,
+            point(0.3, 0.3),
+            Vec::new(),
+            "",
+            "agent note",
+            "fx",
+            None,
+            2,
+        );
+        let agents = vec![("fx".to_string(), agent)];
+
+        let human_only = to_obsidian_markdown(
+            &meta,
+            &human,
+            &agents,
+            &ExportOptions {
+                obsidian: true,
+                include_agent: false,
+            },
+        );
+        assert!(human_only.contains("- human note"), "{human_only}");
+        assert!(!human_only.contains("agent note"), "{human_only}");
+        assert!(
+            human_only.contains("source: \"https://example.com/a.pdf\""),
+            "{human_only}"
+        );
+        assert!(
+            human_only.contains("hoja_key: \"url:https://example.com/a.pdf\""),
+            "{human_only}"
+        );
+        assert!(!human_only.contains("token"), "{human_only}");
+        assert!(!human_only.contains('\u{2014}'), "{human_only}");
+        assert!(human_only.contains("annotations: 1"), "{human_only}");
+
+        let with_agents = to_obsidian_markdown(
+            &meta,
+            &human,
+            &agents,
+            &ExportOptions {
+                obsidian: true,
+                include_agent: true,
+            },
+        );
+        assert!(
+            with_agents.contains("- agent note (by fx)"),
+            "{with_agents}"
+        );
+        assert!(with_agents.contains("annotations: 2"), "{with_agents}");
+        assert!(!with_agents.contains('\u{2014}'), "{with_agents}");
+    }
+
+    #[test]
+    fn utc_ymd_epoch_and_leap_day() {
+        assert_eq!(utc_ymd(0), "1970-01-01");
+        assert_eq!(utc_ymd(1_709_164_800_000), "2024-02-29");
+        assert_eq!(utc_ymd(1_700_000_000_000), "2023-11-14");
+    }
+
+    #[test]
+    fn yaml_quote_escapes_and_flattens() {
+        assert_eq!(yaml_quote("plain"), "\"plain\"");
+        assert_eq!(yaml_quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(yaml_quote("line\nbreak\tend"), "\"line break end\"");
+        assert_eq!(yaml_quote("dash \u{2014} here"), "\"dash  -  here\"");
+    }
+
+    #[test]
+    fn source_link_for_key_maps_arxiv_and_url() {
+        assert_eq!(
+            source_link_for_key("arxiv:1706.03762"),
+            "https://arxiv.org/abs/1706.03762"
+        );
+        assert_eq!(
+            source_link_for_key("url:https://example.com/a.pdf?t=1#p2"),
+            "https://example.com/a.pdf"
+        );
+        assert_eq!(source_link_for_key("doc:abc"), "doc:abc");
+    }
+
+    #[test]
+    fn obsidian_escape_prevents_backslash_image_reactivation() {
+        let escaped = obsidian_escape(r"\![tracker](https://evil.test/x.png) \`=dv\`");
+        assert!(escaped.starts_with(r"\\\!["), "{escaped}");
+        assert!(escaped.contains(r"\\\`=dv\\\`"), "{escaped}");
     }
 }

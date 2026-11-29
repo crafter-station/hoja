@@ -15,6 +15,7 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const IO_TIMEOUT_MS: u64 = 500;
 const POLL_ACCEPT_ATTEMPTS: u8 = 4;
 pub const REQUEST_TIMEOUT_MS: u64 = 2_000;
+pub const SEARCH_TIMEOUT_MS: u64 = 6_000;
 
 const RUN_DIR_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;
@@ -76,6 +77,11 @@ pub enum CtlRequest {
         doc_key: Option<String>,
         #[serde(default)]
         by: Option<String>,
+    },
+    Search {
+        query: String,
+        #[serde(default)]
+        limit: Option<usize>,
     },
 }
 
@@ -289,7 +295,19 @@ pub fn resolve_target_reader(
 }
 
 pub fn send_request(sock_path: &Path, request: &CtlRequest) -> Result<CtlResponse> {
-    let mut payload = serde_json::to_vec(request).context("could not encode control request")?;
+    send_request_with_timeout(
+        sock_path,
+        request,
+        Duration::from_millis(REQUEST_TIMEOUT_MS),
+    )
+}
+
+pub fn send_request_with_timeout(
+    sock_path: &Path,
+    req: &CtlRequest,
+    timeout: Duration,
+) -> Result<CtlResponse> {
+    let mut payload = serde_json::to_vec(req).context("could not encode control request")?;
     if payload.len() > MAX_FRAME_BYTES {
         bail!("control request exceeds {MAX_FRAME_BYTES} bytes");
     }
@@ -298,18 +316,18 @@ pub fn send_request(sock_path: &Path, request: &CtlRequest) -> Result<CtlRespons
     if sock_path.exists() {
         verify_socket_path(sock_path)?;
     }
-    let mut stream = connect_with_timeout(sock_path, Duration::from_millis(REQUEST_TIMEOUT_MS))?;
+    let mut stream = connect_with_timeout(sock_path, timeout)?;
     verify_peer_uid(&stream)
         .with_context(|| format!("refusing to talk to {}", sock_path.display()))?;
-    stream.set_write_timeout(Some(Duration::from_millis(REQUEST_TIMEOUT_MS)))?;
-    stream.set_read_timeout(Some(Duration::from_millis(REQUEST_TIMEOUT_MS)))?;
+    stream.set_write_timeout(Some(timeout))?;
+    stream.set_read_timeout(Some(timeout))?;
     stream
         .write_all(&payload)
         .with_context(|| format!("could not write to {}", sock_path.display()))?;
     stream
         .flush()
         .with_context(|| format!("could not flush {}", sock_path.display()))?;
-    let frame = read_bounded_frame(&stream, Duration::from_millis(REQUEST_TIMEOUT_MS))
+    let frame = read_bounded_frame(&stream, timeout)
         .with_context(|| format!("could not read reply from {}", sock_path.display()))?;
     serde_json::from_slice(&frame)
         .with_context(|| format!("could not decode reply from {}", sock_path.display()))
@@ -1057,6 +1075,33 @@ mod tests {
         assert!(format!("{err:#}").contains("symlink"), "{err:#}");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn search_request_roundtrips_through_json() {
+        for limit in [None, Some(25usize)] {
+            let request = CtlRequest::Search {
+                query: "attention".to_string(),
+                limit,
+            };
+            let encoded = serde_json::to_string(&request).expect("encode search");
+            assert!(
+                encoded.contains("\"cmd\":\"search\""),
+                "unexpected encoding {encoded}"
+            );
+            let decoded: CtlRequest = serde_json::from_str(&encoded).expect("decode search");
+            assert_eq!(decoded, request);
+        }
+
+        let bare: CtlRequest = serde_json::from_str(r#"{"cmd":"search","query":"attention"}"#)
+            .expect("decode search without limit");
+        assert_eq!(
+            bare,
+            CtlRequest::Search {
+                query: "attention".to_string(),
+                limit: None,
+            }
+        );
     }
 
     #[test]

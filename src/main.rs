@@ -1,14 +1,23 @@
 mod annot_cli;
 mod annotations;
+mod burst;
+mod cancel;
 mod compile;
 mod ctl;
 mod doc;
 mod doctor;
+mod epub;
+mod fetch_worker;
 mod handoff;
+mod hints;
+mod history;
+mod html_md;
 mod kitty;
 mod layout;
+mod links;
 mod modes;
 mod opener;
+mod paths;
 mod reader;
 mod recolor;
 mod rex;
@@ -21,10 +30,12 @@ mod state;
 mod term_text;
 mod theme;
 mod ui;
+mod web_article;
 
 use std::fs;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
@@ -44,7 +55,7 @@ struct Cli {
 
     #[arg(
         value_name = "SOURCE",
-        help = "PDF, .tex, .md path, http(s) PDF URL, arXiv ID, or arXiv URL"
+        help = "PDF, .tex, .md, .typ, .epub path, http(s) PDF or article URL, arXiv ID or URL"
     )]
     sources: Vec<String>,
 
@@ -57,7 +68,7 @@ struct Cli {
     #[arg(
         short = 'w',
         long,
-        help = "Watch local .tex, .md, or .pdf for changes and reload live"
+        help = "Watch local .tex, .md, .typ, or .pdf for changes and reload live"
     )]
     watch: bool,
 
@@ -242,6 +253,26 @@ enum CtlAction {
         output: Option<PathBuf>,
         #[arg(long, help = "Overwrite an existing output file")]
         force: bool,
+        #[arg(long, value_name = "PID", help = "Target a specific reader")]
+        pid: Option<u32>,
+        #[arg(
+            long,
+            value_name = "BLOCK",
+            help = "Target the reader anchored to this block"
+        )]
+        block: Option<String>,
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
+    #[command(about = "Search across all open documents in the live stack")]
+    Search {
+        #[arg(
+            value_name = "QUERY",
+            help = "Phrase to look for across open documents"
+        )]
+        query: String,
+        #[arg(long, help = "Maximum hits to return (1..=200)")]
+        limit: Option<usize>,
         #[arg(long, value_name = "PID", help = "Target a specific reader")]
         pid: Option<u32>,
         #[arg(
@@ -615,6 +646,103 @@ fn run_ctl(action: CtlAction) -> Result<()> {
             }
             Ok(())
         }
+        CtlAction::Search {
+            query,
+            limit,
+            pid,
+            block,
+            json,
+        } => {
+            let trimmed = query.trim();
+            if trimmed.is_empty() {
+                return Err(annot_cli::exit_error(
+                    json,
+                    "search query must not be empty",
+                ));
+            }
+            if trimmed.chars().count() > 200 {
+                return Err(annot_cli::exit_error(
+                    json,
+                    "search query exceeds 200 characters",
+                ));
+            }
+            let clamped_limit = limit.map(|n| n.clamp(1, 200));
+            let reader = resolve_reader(pid, block.as_deref(), json)?;
+            let request = ctl::CtlRequest::Search {
+                query: trimmed.to_string(),
+                limit: clamped_limit,
+            };
+            let response = ctl::send_request_with_timeout(
+                Path::new(&reader.sock_path),
+                &request,
+                Duration::from_millis(ctl::SEARCH_TIMEOUT_MS),
+            )
+            .map_err(|err| {
+                annot_cli::exit_error(json, format!("could not reach the reader: {err:#}"))
+            })?;
+            if !response.ok {
+                let message = response
+                    .error
+                    .unwrap_or_else(|| "the reader rejected the request".to_string());
+                return Err(annot_cli::exit_error(json, message));
+            }
+            let data = response.data.unwrap_or_else(|| serde_json::json!({}));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&data)?);
+                return Ok(());
+            }
+            print_search_hits(&data, trimmed);
+            Ok(())
+        }
+    }
+}
+
+fn print_search_hits(data: &serde_json::Value, query: &str) {
+    let hits = data
+        .get("hits")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if hits.is_empty() {
+        println!("no matches for \"{}\"", term_text::sanitize(query, 200));
+    }
+    for (index, hit) in hits.iter().enumerate() {
+        let doc_num = hit
+            .get("index")
+            .and_then(|value| value.as_u64())
+            .unwrap_or((index + 1) as u64);
+        let title = hit
+            .get("display_title")
+            .or_else(|| hit.get("title"))
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        let page = hit
+            .get("page_1")
+            .or_else(|| hit.get("page"))
+            .and_then(|value| value.as_u64())
+            .unwrap_or(1);
+        let snippet = hit
+            .get("snippet")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        println!(
+            "[{}] {} · p {} · {}",
+            doc_num,
+            term_text::sanitize(title, 120),
+            page,
+            term_text::sanitize(snippet, 240)
+        );
+    }
+    if data
+        .get("truncated")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+    {
+        let searched = data
+            .get("searched_docs")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        println!("(truncated; searched {searched} docs)");
     }
 }
 
@@ -739,6 +867,77 @@ mod tests {
         let cli = Cli::try_parse_from(["hoja", "a.pdf", "b.pdf"]).expect("multi source parses");
         assert!(cli.command.is_none());
         assert_eq!(cli.sources, vec!["a.pdf".to_string(), "b.pdf".to_string()]);
+    }
+
+    #[test]
+    fn cli_parses_ctl_search_and_annot_export() {
+        let cli = Cli::try_parse_from([
+            "hoja",
+            "ctl",
+            "search",
+            "attention",
+            "--limit",
+            "50",
+            "--json",
+        ])
+        .expect("ctl search parses");
+        assert!(cli.sources.is_empty());
+        match cli.command {
+            Some(Commands::Ctl {
+                action:
+                    CtlAction::Search {
+                        query,
+                        limit,
+                        pid,
+                        block,
+                        json,
+                    },
+            }) => {
+                assert_eq!(query, "attention");
+                assert_eq!(limit, Some(50));
+                assert!(pid.is_none());
+                assert!(block.is_none());
+                assert!(json);
+            }
+            _ => panic!("expected ctl search"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "hoja",
+            "annot",
+            "export",
+            "--active",
+            "--obsidian",
+            "-o",
+            "/tmp/x.md",
+            "--include-agent",
+            "--force",
+        ])
+        .expect("annot export parses");
+        assert!(cli.sources.is_empty());
+        match cli.command {
+            Some(Commands::Annot {
+                action:
+                    annot_cli::AnnotAction::Export {
+                        target,
+                        active,
+                        obsidian,
+                        output,
+                        include_agent,
+                        force,
+                        json,
+                    },
+            }) => {
+                assert!(target.is_none());
+                assert!(active);
+                assert!(obsidian);
+                assert_eq!(output.as_deref(), Some(Path::new("/tmp/x.md")));
+                assert!(include_agent);
+                assert!(force);
+                assert!(!json);
+            }
+            _ => panic!("expected annot export"),
+        }
     }
 
     #[cfg(unix)]

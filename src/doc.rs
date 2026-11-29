@@ -43,6 +43,18 @@ impl PdfEngine {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn shared_test_engine() -> (std::sync::MutexGuard<'static, ()>, PdfEngine) {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let engine = PdfEngine::load().unwrap_or_else(|_| PdfEngine {
+        // Fixture tests share one process-wide pdfium binding; only the first test can bind
+        // the library, so later tests reuse the bindings already installed.
+        pdfium: Pdfium::default(),
+    });
+    (guard, engine)
+}
+
 fn map_open_error(err: PdfiumError, path: &Path, had_password: bool) -> anyhow::Error {
     let display = crate::term_text::sanitize(&path.display().to_string(), 160);
     if matches!(
@@ -58,6 +70,99 @@ fn map_open_error(err: PdfiumError, path: &Path, had_password: bool) -> anyhow::
         };
     }
     anyhow!("failed to open PDF {display}: {err}")
+}
+
+/// Returns the page box origin and extents in PDF points as `(x0, y0, x1, y1)`.
+///
+/// PDFium reports page dimensions as the CropBox (or MediaBox) *size*, while text,
+/// link, and image geometry stays in page space, so every conversion needs the box
+/// origin. Sliced documents keep a non-zero origin for every tile after the first.
+fn page_box_bounds(page: &PdfPage<'_>) -> (f32, f32, f32, f32) {
+    let rect = page
+        .boundaries()
+        .crop()
+        .or_else(|_| page.boundaries().media())
+        .ok()
+        .map(|b| b.bounds);
+    if let Some(r) = rect {
+        let x0 = r.left().value;
+        let y0 = r.bottom().value;
+        let x1 = r.right().value;
+        let y1 = r.top().value;
+        if x1 > x0 + 0.5 && y1 > y0 + 0.5 {
+            return (x0, y0, x1, y1);
+        }
+    }
+    (
+        0.0,
+        0.0,
+        page.width().value.max(1.0),
+        page.height().value.max(1.0),
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PageBox {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl PageBox {
+    fn of(page: &PdfPage<'_>) -> Self {
+        let (x0, y0, x1, y1) = page_box_bounds(page);
+        Self { x0, y0, x1, y1 }
+    }
+
+    fn width(self) -> f32 {
+        (self.x1 - self.x0).max(1.0)
+    }
+
+    fn height(self) -> f32 {
+        (self.y1 - self.y0).max(1.0)
+    }
+
+    fn norm_x(self, px: f32) -> f32 {
+        (px - self.x0) / self.width()
+    }
+
+    fn norm_y(self, py: f32) -> f32 {
+        (self.y1 - py) / self.height()
+    }
+
+    fn point(self, nx: f32, ny: f32) -> (f32, f32) {
+        (self.x0 + nx * self.width(), self.y1 - ny * self.height())
+    }
+
+    fn overlaps(self, left: f32, bottom: f32, right: f32, top: f32) -> bool {
+        right > self.x0 && left < self.x1 && top > self.y0 && bottom < self.y1
+    }
+
+    fn clamp_rect(self) -> PdfRect {
+        PdfRect::new_from_values(self.y0, self.x0, self.y1, self.x1)
+    }
+
+    fn norm_rect(self, bounds: PdfRect) -> Option<NormRect> {
+        NormRect::new_clamped(
+            self.norm_x(bounds.left().value),
+            self.norm_y(bounds.top().value),
+            self.norm_x(bounds.right().value),
+            self.norm_y(bounds.bottom().value),
+        )
+    }
+
+    fn norm_rect_visible(self, bounds: PdfRect) -> Option<NormRect> {
+        if !self.overlaps(
+            bounds.left().value,
+            bounds.bottom().value,
+            bounds.right().value,
+            bounds.top().value,
+        ) {
+            return None;
+        }
+        self.norm_rect(bounds)
+    }
 }
 
 pub fn page_dimensions_pt(doc: &PdfDocument<'_>) -> Vec<(f32, f32)> {
@@ -151,8 +256,9 @@ pub fn render_page_fitted(
         .get(page_index)
         .with_context(|| format!("page {} out of range", page_index + 1))?;
 
-    let page_w_pt = page.width().value.max(1.0);
-    let page_h_pt = page.height().value.max(1.0);
+    let page_box = PageBox::of(&page);
+    let page_w_pt = page_box.width();
+    let page_h_pt = page_box.height();
     let plan = fitted_render_plan(
         page_w_pt, page_h_pt, crop, view_w_px, view_h_px, fit_mode, zoom,
     );
@@ -170,14 +276,7 @@ pub fn render_page_fitted(
     let h = img.height();
 
     let mut image_rects = Vec::new();
-    collect_image_rects(
-        page.objects().iter(),
-        page_w_pt,
-        page_h_pt,
-        w,
-        h,
-        &mut image_rects,
-    );
+    collect_image_rects(page.objects().iter(), page_box, w, h, &mut image_rects);
 
     let cx0 = ((crop.left * w as f32).floor() as u32).min(w.saturating_sub(1));
     let cy0 = ((crop.top * h as f32).floor() as u32).min(h.saturating_sub(1));
@@ -237,9 +336,13 @@ pub fn extract_page_text(doc: &PdfDocument<'_>, page_index: i32) -> Result<Strin
         .pages()
         .get(page_index)
         .with_context(|| format!("page {} out of range", page_index + 1))?;
+    let page_box = PageBox::of(&page);
     let text = page
         .text()
         .with_context(|| format!("failed to read text layer on page {}", page_index + 1))?;
+    if page_box.x0.abs() > 0.5 || page_box.y0.abs() > 0.5 {
+        return Ok(text.inside_rect(page_box.clamp_rect()));
+    }
     Ok(text.all())
 }
 
@@ -256,8 +359,7 @@ pub fn extract_text_in_cropped_rect(
         .get(page_index)
         .with_context(|| format!("page {} out of range", page_index + 1))?;
 
-    let page_w_pt = page.width().value.max(1.0);
-    let page_h_pt = page.height().value.max(1.0);
+    let page_box = PageBox::of(&page);
     let cw = cropped_w.max(1) as f32;
     let ch = cropped_h.max(1) as f32;
 
@@ -266,10 +368,10 @@ pub fn extract_text_in_cropped_rect(
     let norm_y0 = crop.top + (rect.y as f32 / ch) * crop.height_frac();
     let norm_y1 = crop.top + ((rect.y + rect.h) as f32 / ch) * crop.height_frac();
 
-    let left_pt = (norm_x0 * page_w_pt).clamp(0.0, page_w_pt);
-    let right_pt = (norm_x1 * page_w_pt).clamp(left_pt, page_w_pt);
-    let top_pt = ((1.0 - norm_y0) * page_h_pt).clamp(0.0, page_h_pt);
-    let bottom_pt = ((1.0 - norm_y1) * page_h_pt).clamp(0.0, top_pt);
+    let left_pt = (page_box.x0 + norm_x0 * page_box.width()).clamp(page_box.x0, page_box.x1);
+    let right_pt = (page_box.x0 + norm_x1 * page_box.width()).clamp(left_pt, page_box.x1);
+    let top_pt = (page_box.y1 - norm_y0 * page_box.height()).clamp(page_box.y0, page_box.y1);
+    let bottom_pt = (page_box.y1 - norm_y1 * page_box.height()).clamp(page_box.y0, top_pt);
 
     let pdf_rect = PdfRect::new(
         PdfPoints::new(bottom_pt),
@@ -353,17 +455,17 @@ pub fn select_text_between_cropped_pixels(
     end_px: (u32, u32),
 ) -> Option<TextSelection> {
     let page = doc.pages().get(page_index).ok()?;
-    let page_w_pt = page.width().value.max(1.0);
-    let page_h_pt = page.height().value.max(1.0);
+    let page_box = PageBox::of(&page);
     let cw = cropped_w.max(1) as f32;
     let ch = cropped_h.max(1) as f32;
 
     let to_point = |(px, py): (u32, u32)| {
         let norm_x = crop.left + (px as f32 / cw) * crop.width_frac();
         let norm_y = crop.top + (py as f32 / ch) * crop.height_frac();
+        let (x, y) = page_box.point(norm_x, norm_y);
         (
-            PdfPoints::new((norm_x * page_w_pt).clamp(0.0, page_w_pt)),
-            PdfPoints::new(((1.0 - norm_y) * page_h_pt).clamp(0.0, page_h_pt)),
+            PdfPoints::new(x.clamp(page_box.x0, page_box.x1)),
+            PdfPoints::new(y.clamp(page_box.y0, page_box.y1)),
         )
     };
     let (start_x, start_y) = to_point(start_px);
@@ -399,13 +501,7 @@ pub fn select_text_between_cropped_pixels(
 
     let mut rects = Vec::new();
     for seg in text.segments_subset(lo, count).iter() {
-        let bounds = seg.bounds();
-        let Some(rect) = NormRect::new_clamped(
-            bounds.left().value / page_w_pt,
-            1.0 - bounds.top().value / page_h_pt,
-            bounds.right().value / page_w_pt,
-            1.0 - bounds.bottom().value / page_h_pt,
-        ) else {
+        let Some(rect) = page_box.norm_rect_visible(seg.bounds()) else {
             continue;
         };
         if rect.x1 - rect.x0 < MIN_LINE_DIM || rect.y1 - rect.y0 < MIN_LINE_DIM {
@@ -540,8 +636,7 @@ pub fn search_document(doc: &PdfDocument<'_>, query: &str) -> Vec<SearchHit> {
         let Ok(page) = doc.pages().get(page_index) else {
             continue;
         };
-        let page_w = page.width().value.max(1.0);
-        let page_h = page.height().value.max(1.0);
+        let page_box = PageBox::of(&page);
         let Ok(text) = page.text() else {
             continue;
         };
@@ -562,19 +657,129 @@ pub fn search_document(doc: &PdfDocument<'_>, query: &str) -> Vec<SearchHit> {
                 top = top.max(b.top().value);
                 any = true;
             }
-            if any && right > left && top > bottom {
-                hits.push(SearchHit {
-                    page_index,
-                    norm_x0: (left / page_w).clamp(0.0, 1.0),
-                    norm_x1: (right / page_w).clamp(0.0, 1.0),
-                    norm_y0: (1.0 - top / page_h).clamp(0.0, 1.0),
-                    norm_y1: (1.0 - bottom / page_h).clamp(0.0, 1.0),
-                });
+            if !any || right <= left || top <= bottom {
+                continue;
             }
+            if !page_box.overlaps(left, bottom, right, top) {
+                continue;
+            }
+            let Some(rect) = page_box.norm_rect(PdfRect::new_from_values(bottom, left, top, right))
+            else {
+                continue;
+            };
+            hits.push(SearchHit {
+                page_index,
+                norm_x0: rect.x0,
+                norm_y0: rect.y0,
+                norm_x1: rect.x1,
+                norm_y1: rect.y1,
+            });
         }
     }
 
     hits
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SearchBudget {
+    pub max_hits: usize,
+    pub deadline: std::time::Instant,
+}
+
+pub fn search_document_limited(
+    doc: &PdfDocument<'_>,
+    query: &str,
+    budget: &SearchBudget,
+) -> (Vec<SearchHit>, bool) {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return (Vec::new(), false);
+    }
+    if budget.max_hits == 0 || std::time::Instant::now() >= budget.deadline {
+        return (Vec::new(), true);
+    }
+    let options = PdfSearchOptions::new().match_case(false);
+    let mut hits = Vec::new();
+    let total = doc.pages().len();
+
+    for page_index in 0..total {
+        if std::time::Instant::now() >= budget.deadline {
+            return (hits, true);
+        }
+        let Ok(page) = doc.pages().get(page_index) else {
+            continue;
+        };
+        let page_box = PageBox::of(&page);
+        let Ok(text) = page.text() else {
+            continue;
+        };
+        let Ok(search) = text.search(trimmed, &options) else {
+            continue;
+        };
+        for segments in search.iter(PdfSearchDirection::SearchForward) {
+            if std::time::Instant::now() >= budget.deadline {
+                return (hits, true);
+            }
+            let mut left = f32::MAX;
+            let mut right = f32::MIN;
+            let mut bottom = f32::MAX;
+            let mut top = f32::MIN;
+            let mut any = false;
+            for seg in segments.iter() {
+                let b = seg.bounds();
+                left = left.min(b.left().value);
+                right = right.max(b.right().value);
+                bottom = bottom.min(b.bottom().value);
+                top = top.max(b.top().value);
+                any = true;
+            }
+            if !any || right <= left || top <= bottom {
+                continue;
+            }
+            if !page_box.overlaps(left, bottom, right, top) {
+                continue;
+            }
+            let Some(rect) = page_box.norm_rect(PdfRect::new_from_values(bottom, left, top, right))
+            else {
+                continue;
+            };
+            hits.push(SearchHit {
+                page_index,
+                norm_x0: rect.x0,
+                norm_y0: rect.y0,
+                norm_x1: rect.x1,
+                norm_y1: rect.y1,
+            });
+            if hits.len() >= budget.max_hits {
+                return (hits, true);
+            }
+        }
+    }
+
+    (hits, false)
+}
+
+pub fn hit_snippet(doc: &PdfDocument<'_>, hit: &SearchHit, max_chars: usize) -> String {
+    let Ok(page) = doc.pages().get(hit.page_index) else {
+        return String::new();
+    };
+    let page_box = PageBox::of(&page);
+    let Ok(text) = page.text() else {
+        return String::new();
+    };
+    let rect = hit.rect();
+    let top = (rect.y0 - 0.004).max(0.0);
+    let bottom = (rect.y1 + 0.004).min(1.0);
+    if bottom <= top {
+        return String::new();
+    }
+    let band = PdfRect::new_from_values(
+        page_box.y1 - bottom * page_box.height(),
+        page_box.x0,
+        page_box.y1 - top * page_box.height(),
+        page_box.x1,
+    );
+    crate::term_text::sanitize(&text.inside_rect(band), max_chars)
 }
 
 const MAX_BOOKMARKS: usize = 10_000;
@@ -618,7 +823,6 @@ pub fn extract_outline(doc: &PdfDocument<'_>) -> Vec<OutlineEntry> {
     out
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextMatch {
     pub page: i32,
@@ -627,7 +831,6 @@ pub struct TextMatch {
     pub context: String,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatchError {
     PageOutOfRange { page: i32, total: i32 },
@@ -860,12 +1063,10 @@ fn context_text(chars: &PdfPageTextChars<'_>, lo: usize, hi: usize) -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_match_span(
     text: &PdfPageText<'_>,
     chars: &PdfPageTextChars<'_>,
-    page_w_pt: f32,
-    page_h_pt: f32,
+    page_box: PageBox,
     lo: usize,
     hi: usize,
     page: i32,
@@ -876,13 +1077,7 @@ fn build_match_span(
     let count = hi - lo + 1;
     let mut rects = Vec::new();
     for seg in text.segments_subset(lo, count).iter() {
-        let bounds = seg.bounds();
-        let Some(rect) = NormRect::new_clamped(
-            bounds.left().value / page_w_pt,
-            1.0 - bounds.top().value / page_h_pt,
-            bounds.right().value / page_w_pt,
-            1.0 - bounds.bottom().value / page_h_pt,
-        ) else {
+        let Some(rect) = page_box.norm_rect_visible(seg.bounds()) else {
             continue;
         };
         if rect.x1 - rect.x0 < MIN_LINE_DIM || rect.y1 - rect.y0 < MIN_LINE_DIM {
@@ -963,7 +1158,6 @@ fn page_candidates(
     out
 }
 
-#[allow(dead_code)]
 pub fn resolve_text_match(
     doc: &PdfDocument<'_>,
     page_1based: i32,
@@ -990,8 +1184,7 @@ pub fn resolve_text_match(
             page: page_1based,
             total,
         })?;
-    let page_w_pt = page.width().value.max(1.0);
-    let page_h_pt = page.height().value.max(1.0);
+    let page_box = PageBox::of(&page);
     let Ok(text) = page.text() else {
         return Err(MatchError::NoMatch {
             candidates: Vec::new(),
@@ -1005,9 +1198,7 @@ pub fn resolve_text_match(
     let mut matches = Vec::new();
     let spans = find_all(&hay, &norm_needle);
     for (lo, hi) in distinct_char_ranges(&spans, &orig) {
-        if let Some(found) =
-            build_match_span(&text, &chars, page_w_pt, page_h_pt, lo, hi, page_index)
-        {
+        if let Some(found) = build_match_span(&text, &chars, page_box, lo, hi, page_index) {
             matches.push(found);
         }
     }
@@ -1042,7 +1233,6 @@ pub fn resolve_text_match(
     Ok(matches)
 }
 
-#[allow(dead_code)]
 pub fn resolve_text_span(
     doc: &PdfDocument<'_>,
     page_1based: i32,
@@ -1069,8 +1259,7 @@ pub fn resolve_text_span(
             page: page_1based,
             total,
         })?;
-    let page_w_pt = page.width().value.max(1.0);
-    let page_h_pt = page.height().value.max(1.0);
+    let page_box = PageBox::of(&page);
     let Ok(text) = page.text() else {
         return Err(MatchError::NoMatch {
             candidates: Vec::new(),
@@ -1092,7 +1281,7 @@ pub fn resolve_text_span(
         let matches = from_starts
             .iter()
             .filter_map(|&(lo, hi, _)| {
-                build_match_span(&text, &chars, page_w_pt, page_h_pt, lo, hi, page_index)
+                build_match_span(&text, &chars, page_box, lo, hi, page_index)
             })
             .collect();
         return Err(MatchError::Ambiguous { matches });
@@ -1110,11 +1299,9 @@ pub fn resolve_text_span(
             candidates: Vec::new(),
         });
     };
-    build_match_span(&text, &chars, page_w_pt, page_h_pt, from_lo, hi, page_index).ok_or(
-        MatchError::NoMatch {
-            candidates: Vec::new(),
-        },
-    )
+    build_match_span(&text, &chars, page_box, from_lo, hi, page_index).ok_or(MatchError::NoMatch {
+        candidates: Vec::new(),
+    })
 }
 
 const DOC_META_VERSION: u32 = 1;
@@ -1215,8 +1402,7 @@ fn looks_like_author_or_section(line: &str) -> bool {
 
 fn extract_largest_font_title(doc: &PdfDocument<'_>) -> Option<String> {
     let page = doc.pages().get(0).ok()?;
-    let page_w = page.width().value.max(1.0);
-    let page_h = page.height().value.max(1.0);
+    let page_box = PageBox::of(&page);
     let text = page.text().ok()?;
     let chars = text.chars();
     let count = chars.len().min(900);
@@ -1233,7 +1419,15 @@ fn extract_largest_font_title(doc: &PdfDocument<'_>) -> Option<String> {
         let font = ch.scaled_font_size().value;
         let in_top_region = ch
             .loose_bounds()
-            .map(|b| b.top().value >= page_h * 0.40 && b.left().value >= page_w * 0.05)
+            .map(|b| {
+                page_box.overlaps(
+                    b.left().value,
+                    b.bottom().value,
+                    b.right().value,
+                    b.top().value,
+                ) && page_box.norm_y(b.top().value) <= 0.60
+                    && page_box.norm_x(b.left().value) >= 0.05
+            })
             .unwrap_or(true);
         if in_top_region && unicode.is_alphanumeric() && font.is_finite() && font > max_font {
             max_font = font;
@@ -1421,7 +1615,6 @@ fn write_doc_meta(
     Ok(())
 }
 
-#[allow(dead_code)]
 pub fn load_or_compute_doc_meta(
     path: &Path,
     doc: &PdfDocument<'_>,
@@ -1542,13 +1735,11 @@ pub fn link_target_at_cropped_pixel(
     px_y: u32,
 ) -> Option<LinkTarget> {
     let page = doc.pages().get(page_index).ok()?;
-    let page_w = page.width().value.max(1.0);
-    let page_h = page.height().value.max(1.0);
+    let page_box = PageBox::of(&page);
 
     let norm_x = crop.left + (px_x as f32 / cropped_w.max(1) as f32) * crop.width_frac();
     let norm_y = crop.top + (px_y as f32 / cropped_h.max(1) as f32) * crop.height_frac();
-    let pt_x = norm_x * page_w;
-    let pt_y = (1.0 - norm_y) * page_h;
+    let (pt_x, pt_y) = page_box.point(norm_x, norm_y);
 
     for link in page.links().iter() {
         let Ok(rect) = link.rect() else {
@@ -1561,28 +1752,224 @@ pub fn link_target_at_cropped_pixel(
         {
             continue;
         }
-        if let Some(dest) = link.destination()
-            && let Ok(target) = dest.page_index()
-        {
-            return Some(LinkTarget::Page(target));
+        if let Some((target, _)) = link_target_and_y(&link, doc) {
+            return Some(target);
         }
-        let Some(action) = link.action() else {
-            continue;
-        };
-        return match action {
-            PdfAction::LocalDestination(dest) => dest
-                .destination()
-                .ok()
-                .and_then(|dst| dst.page_index().ok())
-                .map(LinkTarget::Page),
-            PdfAction::Uri(uri) => uri.uri().ok().map(|value| classify_uri(&value)),
-            PdfAction::RemoteDestination(_) => Some(LinkTarget::Blocked("remote-goto".into())),
-            PdfAction::EmbeddedDestination(_) => Some(LinkTarget::Blocked("embedded".into())),
-            PdfAction::Launch(_) => Some(LinkTarget::Blocked("launch".into())),
-            PdfAction::Unsupported(_) => Some(LinkTarget::Blocked("unsupported".into())),
-        };
     }
     None
+}
+
+fn link_target_and_y(
+    link: &PdfLink<'_>,
+    doc: &PdfDocument<'_>,
+) -> Option<(LinkTarget, Option<f32>)> {
+    if let Some(dest) = link.destination()
+        && let Ok(page) = dest.page_index()
+    {
+        return Some((LinkTarget::Page(page), destination_top_y(&dest, doc, page)));
+    }
+    let found = match link.action()? {
+        PdfAction::LocalDestination(dest) => {
+            let dest = dest.destination().ok()?;
+            let page = dest.page_index().ok()?;
+            (LinkTarget::Page(page), destination_top_y(&dest, doc, page))
+        }
+        PdfAction::Uri(uri) => (classify_uri(&uri.uri().ok()?), None),
+        PdfAction::RemoteDestination(_) => (LinkTarget::Blocked("remote-goto".into()), None),
+        PdfAction::EmbeddedDestination(_) => (LinkTarget::Blocked("embedded".into()), None),
+        PdfAction::Launch(_) => (LinkTarget::Blocked("launch".into()), None),
+        PdfAction::Unsupported(_) => (LinkTarget::Blocked("unsupported".into()), None),
+    };
+    Some(found)
+}
+
+fn destination_top_y(
+    dest: &PdfDestination<'_>,
+    doc: &PdfDocument<'_>,
+    page_index: i32,
+) -> Option<f32> {
+    let top_pt = match dest.view_settings().ok()? {
+        PdfDestinationViewSettings::SpecificCoordinatesAndZoom(_, Some(y), _) => y.value,
+        PdfDestinationViewSettings::FitPageHorizontallyToWindow(Some(y)) => y.value,
+        PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(Some(y)) => y.value,
+        _ => return None,
+    };
+    if !top_pt.is_finite() {
+        return None;
+    }
+    let page = doc.pages().get(page_index).ok()?;
+    let page_box = PageBox::of(&page);
+    Some(page_box.norm_y(top_pt).clamp(0.0, 1.0))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageLink {
+    pub rect: NormRect,
+    pub target: LinkTarget,
+    pub dest_y: Option<f32>,
+    pub from_text: bool,
+}
+
+pub const MAX_LINKS_PER_PAGE: usize = 512;
+
+pub fn extract_page_links(doc: &PdfDocument<'_>, page_index: i32) -> Vec<PageLink> {
+    let mut out: Vec<PageLink> = Vec::new();
+    let Ok(page) = doc.pages().get(page_index) else {
+        return out;
+    };
+    let page_box = PageBox::of(&page);
+
+    for link in page.links().iter() {
+        if out.len() >= MAX_LINKS_PER_PAGE {
+            break;
+        }
+        let Ok(rect) = link.rect() else {
+            continue;
+        };
+        let Some(norm) = page_box.norm_rect_visible(rect) else {
+            continue;
+        };
+        if norm.x1 - norm.x0 < MIN_LINE_DIM || norm.y1 - norm.y0 < MIN_LINE_DIM {
+            continue;
+        }
+        let Some((target, dest_y)) = link_target_and_y(&link, doc) else {
+            continue;
+        };
+        if matches!(target, LinkTarget::Blocked(_)) {
+            continue;
+        }
+        out.push(PageLink {
+            rect: norm,
+            target,
+            dest_y,
+            from_text: false,
+        });
+    }
+
+    out
+}
+
+pub fn extract_page_arxiv_mentions(
+    doc: &PdfDocument<'_>,
+    page_index: i32,
+    existing: &[PageLink],
+) -> Vec<PageLink> {
+    let mut out: Vec<PageLink> = Vec::new();
+    let Ok(page) = doc.pages().get(page_index) else {
+        return out;
+    };
+    let page_box = PageBox::of(&page);
+    let Ok(text) = page.text() else {
+        return out;
+    };
+    let chars = text.chars();
+    let count = chars.len();
+    if count == 0 || existing.len() >= MAX_LINKS_PER_PAGE {
+        return out;
+    }
+
+    let mut letters: Vec<char> = Vec::with_capacity(count);
+    for idx in 0..count {
+        letters.push(
+            chars
+                .get(idx)
+                .ok()
+                .and_then(|ch| ch.unicode_char())
+                .unwrap_or('\u{fffd}'),
+        );
+    }
+
+    for mention in crate::links::find_arxiv_mentions(&letters) {
+        if out.len() >= MAX_LINKS_PER_PAGE {
+            break;
+        }
+        if let Some(identity) = crate::links::predicted_identity(&mention.id)
+            && existing
+                .iter()
+                .any(|link| link_matches_identity(link, &identity))
+        {
+            continue;
+        }
+        let mut char_rects: Vec<NormRect> = Vec::new();
+        for idx in mention.start..mention.end {
+            let Ok(ch) = chars.get(idx) else {
+                continue;
+            };
+            let Ok(bounds) = ch.tight_bounds() else {
+                continue;
+            };
+            let Some(rect) = page_box.norm_rect_visible(bounds) else {
+                continue;
+            };
+            char_rects.push(rect);
+        }
+        let target = LinkTarget::Web(format!("https://arxiv.org/abs/{}", mention.id));
+        for rect in merge_mention_rects(char_rects) {
+            if out.len() >= MAX_LINKS_PER_PAGE {
+                break;
+            }
+            let overlaps = |other: &PageLink| crate::links::rect_iou(other.rect, rect) > 0.3;
+            if existing.iter().any(overlaps) || out.iter().any(overlaps) {
+                continue;
+            }
+            out.push(PageLink {
+                rect,
+                target: target.clone(),
+                dest_y: None,
+                from_text: true,
+            });
+        }
+    }
+
+    out
+}
+
+fn merge_mention_rects(rects: Vec<NormRect>) -> Vec<NormRect> {
+    const GAP: f32 = 0.006;
+    const OVERLAP: f32 = 0.45;
+
+    let mut out: Vec<NormRect> = Vec::new();
+    for rect in rects {
+        let mut current = rect;
+        loop {
+            let mut merged = false;
+            let mut idx = 0;
+            while idx < out.len() {
+                let other = out[idx];
+                let overlap_x = current.x1.min(other.x1) - current.x0.max(other.x0);
+                let overlap_y = current.y1.min(other.y1) - current.y0.max(other.y0);
+                let min_w = (current.x1 - current.x0).min(other.x1 - other.x0);
+                let min_h = (current.y1 - current.y0).min(other.y1 - other.y0);
+                let same_row = overlap_y >= OVERLAP * min_h
+                    && current.x0 <= other.x1 + GAP
+                    && other.x0 <= current.x1 + GAP;
+                let same_column = overlap_x >= OVERLAP * min_w
+                    && current.y0 <= other.y1 + GAP
+                    && other.y0 <= current.y1 + GAP;
+                if same_row || same_column {
+                    current = union_rect(current, other);
+                    out.remove(idx);
+                    merged = true;
+                } else {
+                    idx += 1;
+                }
+            }
+            if !merged {
+                break;
+            }
+        }
+        out.push(current);
+    }
+    merge_line_rects(out)
+}
+
+fn link_matches_identity(link: &PageLink, identity: &str) -> bool {
+    let LinkTarget::Web(url) = &link.target else {
+        return false;
+    };
+    crate::source::extract_arxiv_id(url)
+        .and_then(|id| crate::links::predicted_identity(&id))
+        .is_some_and(|other| other == identity)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1679,8 +2066,7 @@ fn intersect_bounds(
 
 fn collect_image_rects<'a>(
     objects: impl Iterator<Item = PdfPageObject<'a>>,
-    page_w_pt: f32,
-    page_h_pt: f32,
+    page_box: PageBox,
     px_w: u32,
     px_h: u32,
     out: &mut Vec<PixelRect>,
@@ -1688,9 +2074,8 @@ fn collect_image_rects<'a>(
     collect_image_rects_transformed(
         objects,
         Affine2D::IDENTITY,
-        (0.0, 0.0, page_w_pt, page_h_pt),
-        page_w_pt,
-        page_h_pt,
+        (page_box.x0, page_box.y0, page_box.x1, page_box.y1),
+        page_box,
         px_w,
         px_h,
         0,
@@ -1737,8 +2122,7 @@ fn collect_image_rects_transformed<'a>(
     objects: impl Iterator<Item = PdfPageObject<'a>>,
     ctm: Affine2D,
     clip_pt: (f32, f32, f32, f32),
-    page_w_pt: f32,
-    page_h_pt: f32,
+    page_box: PageBox,
     px_w: u32,
     px_h: u32,
     depth: usize,
@@ -1747,8 +2131,8 @@ fn collect_image_rects_transformed<'a>(
     if depth > 16 {
         return;
     }
-    let sx = px_w as f32 / page_w_pt;
-    let sy = px_h as f32 / page_h_pt;
+    let sx = px_w as f32 / page_box.width();
+    let sy = px_h as f32 / page_box.height();
 
     for obj in objects {
         let Some(obj_clip) = intersect_clip_path(&obj, ctm, clip_pt) else {
@@ -1766,10 +2150,10 @@ fn collect_image_rects_transformed<'a>(
                     let Some((left, bottom, right, top)) = intersect_bounds(world, obj_clip) else {
                         continue;
                     };
-                    let x0 = (left * sx).floor().clamp(0.0, px_w as f32) as u32;
-                    let x1 = (right * sx).ceil().clamp(0.0, px_w as f32) as u32;
-                    let y0 = ((page_h_pt - top) * sy).floor().clamp(0.0, px_h as f32) as u32;
-                    let y1 = ((page_h_pt - bottom) * sy).ceil().clamp(0.0, px_h as f32) as u32;
+                    let x0 = ((left - page_box.x0) * sx).floor().clamp(0.0, px_w as f32) as u32;
+                    let x1 = ((right - page_box.x0) * sx).ceil().clamp(0.0, px_w as f32) as u32;
+                    let y0 = ((page_box.y1 - top) * sy).floor().clamp(0.0, px_h as f32) as u32;
+                    let y1 = ((page_box.y1 - bottom) * sy).ceil().clamp(0.0, px_h as f32) as u32;
                     if x1 > x0 && y1 > y0 {
                         out.push(PixelRect {
                             x: x0,
@@ -1805,8 +2189,7 @@ fn collect_image_rects_transformed<'a>(
                     form.iter(),
                     next_ctm,
                     next_clip,
-                    page_w_pt,
-                    page_h_pt,
+                    page_box,
                     px_w,
                     px_h,
                     depth + 1,
@@ -1827,14 +2210,189 @@ mod tests {
     use std::time::Instant;
 
     fn pdfium_engine() -> (std::sync::MutexGuard<'static, ()>, PdfEngine) {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let guard = LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        let engine = PdfEngine::load().unwrap_or_else(|_| PdfEngine {
-            // Fixture tests share one process-wide pdfium binding; only the first test can bind
-            // the library, so later tests reuse the bindings already installed.
-            pdfium: Pdfium::default(),
-        });
-        (guard, engine)
+        shared_test_engine()
+    }
+
+    #[test]
+    fn sliced_seamless_document_keeps_text_links_and_masks_per_slice() {
+        if find_pdfium_lib().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("hoja-sliced-doc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("work");
+        std::fs::create_dir_all(work.join("img")).unwrap();
+        std::fs::write(work.join("img/i0001.png"), crate::web_article::TINY_PNG).unwrap();
+        std::fs::write(
+            work.join("img/meta.json"),
+            br#"{"img/i0001.png": {"w": 220}}"#,
+        )
+        .unwrap();
+
+        let mut markdown = String::from(
+            "# Sliced\n\n![diagram](img/i0001.png)\n\n[hoja docs](https://example.com/hoja)\n\n",
+        );
+        for index in 0..70 {
+            if index == 33 {
+                markdown.push_str("The token needleword lives on exactly one slice.\n\n");
+            }
+            markdown.push_str(&format!(
+                "Paragraph {index} fills the tall page with enough words to push content across several six hundred and forty point slices.\n\n"
+            ));
+        }
+        let source = crate::compile::UntrustedDoc {
+            markdown: &markdown,
+            title: "Sliced",
+            seamless: true,
+        };
+        let pdf_path = dir.join("out/document.pdf");
+        crate::compile::compile_untrusted_markdown(&source, &work, &pdf_path, None)
+            .expect("compile seamless markdown");
+
+        let (_pdfium, engine) = pdfium_engine();
+        let doc = engine.open(&pdf_path, None).expect("open sliced document");
+        let total = doc.pages().len();
+        assert!(total >= 3, "expected several slices, got {total}");
+
+        for (width, height) in page_dimensions_pt(&doc) {
+            assert!((width - 460.0).abs() < 1.0, "slice width {width}");
+            assert!(
+                height <= crate::compile::SEAMLESS_SLICE_HEIGHT_PT + 0.5,
+                "slice height {height}"
+            );
+        }
+
+        let mut texts = Vec::with_capacity(total as usize);
+        let mut paragraph_sets: Vec<Vec<usize>> = Vec::with_capacity(total as usize);
+        for index in 0..total {
+            let text = extract_page_text(&doc, index).expect("extract slice text");
+            assert!(!text.trim().is_empty(), "slice {index} has no text");
+            let mut seen = Vec::new();
+            for line in text.lines() {
+                if let Some(rest) = line.trim().strip_prefix("Paragraph ")
+                    && let Some(number) = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect::<String>()
+                        .parse::<usize>()
+                        .ok()
+                    && !seen.contains(&number)
+                {
+                    seen.push(number);
+                }
+            }
+            assert!(
+                !seen.is_empty(),
+                "slice {index} lost every paragraph: {text:?}"
+            );
+            paragraph_sets.push(seen);
+            texts.push(text);
+        }
+        for (index, mine) in paragraph_sets.iter().enumerate() {
+            assert!(
+                mine.len() < 70,
+                "slice {index} must not repeat the whole document"
+            );
+            for (other_index, other) in paragraph_sets.iter().enumerate().skip(index + 1) {
+                let shared = mine.iter().filter(|number| other.contains(number)).count();
+                assert!(
+                    shared <= 1,
+                    "slices {index} and {other_index} share {shared} paragraphs: {mine:?} vs {other:?}"
+                );
+            }
+        }
+        let all: std::collections::BTreeSet<usize> =
+            paragraph_sets.iter().flatten().copied().collect();
+        for expected in 0..70 {
+            assert!(all.contains(&expected), "paragraph {expected} vanished");
+        }
+
+        let budget = SearchBudget {
+            max_hits: 16,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        };
+        let (hits, exhausted) = search_document_limited(&doc, "needleword", &budget);
+        assert!(!exhausted);
+        assert_eq!(
+            hits.len(),
+            1,
+            "word must be found once across slices: {hits:?}"
+        );
+        let hit = &hits[0];
+        let rect = hit.rect();
+        for value in [rect.x0, rect.y0, rect.x1, rect.y1] {
+            assert!(
+                (0.0..=1.0).contains(&value),
+                "hit rect must stay inside the slice: {rect:?}"
+            );
+        }
+        assert!(
+            hit.page_index > 0,
+            "needle should live past the first slice"
+        );
+        assert!(
+            texts[hit.page_index as usize]
+                .to_lowercase()
+                .contains("needleword")
+        );
+        for (index, text) in texts.iter().enumerate() {
+            if index as i32 != hit.page_index {
+                assert!(!text.to_lowercase().contains("needleword"));
+            }
+        }
+        assert!(hit_snippet(&doc, hit, 160).contains("needleword"));
+
+        let mut link_pages = Vec::new();
+        for index in 0..total {
+            let links = extract_page_links(&doc, index);
+            for link in &links {
+                assert!(
+                    link.rect.x1 > 0.0
+                        && link.rect.y1 > 0.0
+                        && link.rect.x0 < 1.0
+                        && link.rect.y0 < 1.0,
+                    "link rect must stay inside the slice: {:?}",
+                    link.rect
+                );
+            }
+            if links
+                .iter()
+                .any(|link| matches!(&link.target, LinkTarget::Web(url) if url.contains("example.com/hoja")))
+            {
+                link_pages.push(index);
+            }
+        }
+        assert_eq!(link_pages, vec![0], "a link belongs to its own slice only");
+
+        let mut mask_pages = Vec::new();
+        for index in 0..total {
+            let page =
+                render_page_fitted(&doc, index, 920, 1280, CropBox::full(), FitMode::Width, 1.0)
+                    .expect("render slice");
+            for rect in &page.image_rects {
+                assert!(
+                    rect.x.saturating_add(rect.w) <= page.width
+                        && rect.y.saturating_add(rect.h) <= page.height,
+                    "image mask {rect:?} escapes slice {index} ({}x{})",
+                    page.width,
+                    page.height
+                );
+            }
+            if !page.image_rects.is_empty() {
+                assert!(
+                    page.image_rects[0].y < page.height / 2,
+                    "diagram mask must sit where the image is drawn, not at the slice origin"
+                );
+                mask_pages.push(index);
+            }
+        }
+        assert_eq!(
+            mask_pages,
+            vec![0],
+            "the diagram mask belongs to its own slice"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2568,5 +3126,221 @@ mod tests {
                 "unclipped image rect {rect:?} (bottom_frac={bottom_frac:.3}) leaked below heatmap onto Time label"
             );
         }
+    }
+
+    #[test]
+    fn search_document_limited_honours_budget() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/1706.03762.pdf");
+        if !fixture.is_file() || find_pdfium_lib().is_none() {
+            return;
+        }
+        let (_pdfium, engine) = pdfium_engine();
+        let doc = engine.open(&fixture, None).expect("open fixture");
+
+        let no_hits = SearchBudget {
+            max_hits: 0,
+            deadline: Instant::now() + std::time::Duration::from_secs(30),
+        };
+        let (hits, truncated) = search_document_limited(&doc, "attention", &no_hits);
+        assert!(hits.is_empty());
+        assert!(truncated);
+
+        let past = SearchBudget {
+            max_hits: 8,
+            deadline: Instant::now() - std::time::Duration::from_millis(1),
+        };
+        let (hits, truncated) = search_document_limited(&doc, "attention", &past);
+        assert!(hits.is_empty());
+        assert!(truncated);
+
+        let blank = search_document_limited(&doc, "   ", &no_hits);
+        assert!(blank.0.is_empty());
+        assert!(!blank.1);
+
+        let full = search_document(&doc, "attention");
+        assert!(full.len() > 2);
+        let roomy = SearchBudget {
+            max_hits: full.len() + 8,
+            deadline: Instant::now() + std::time::Duration::from_secs(30),
+        };
+        let (all, truncated) = search_document_limited(&doc, "attention", &roomy);
+        assert!(!truncated);
+        assert_eq!(all.len(), full.len());
+        assert_eq!(
+            all.iter().map(|hit| hit.page_index).collect::<Vec<_>>(),
+            full.iter().map(|hit| hit.page_index).collect::<Vec<_>>()
+        );
+
+        let capped = SearchBudget {
+            max_hits: 2,
+            deadline: Instant::now() + std::time::Duration::from_secs(30),
+        };
+        let (hits, truncated) = search_document_limited(&doc, "attention", &capped);
+        assert_eq!(hits.len(), 2);
+        assert!(truncated);
+
+        let exact = SearchBudget {
+            max_hits: full.len(),
+            deadline: Instant::now() + std::time::Duration::from_secs(30),
+        };
+        let (hits, truncated) = search_document_limited(&doc, "attention", &exact);
+        assert_eq!(hits.len(), full.len());
+        assert!(truncated);
+    }
+
+    #[test]
+    fn hit_snippet_returns_the_matching_line() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/1706.03762.pdf");
+        if !fixture.is_file() || find_pdfium_lib().is_none() {
+            return;
+        }
+        let (_pdfium, engine) = pdfium_engine();
+        let doc = engine.open(&fixture, None).expect("open fixture");
+        let hits = search_document(&doc, "Scaled Dot-Product");
+        assert!(!hits.is_empty());
+        let snippet = hit_snippet(&doc, &hits[0], 120);
+        assert!(!snippet.is_empty());
+        assert!(snippet.chars().count() <= 120);
+        assert!(
+            snippet.to_ascii_lowercase().contains("scaled"),
+            "unexpected snippet {snippet:?}"
+        );
+        assert_eq!(hit_snippet(&doc, &hits[0], 0), "");
+        let missing = SearchHit {
+            page_index: 9_999,
+            norm_x0: 0.0,
+            norm_y0: 0.0,
+            norm_x1: 1.0,
+            norm_y1: 1.0,
+        };
+        assert_eq!(hit_snippet(&doc, &missing, 40), "");
+    }
+
+    #[test]
+    fn extract_page_links_matches_pixel_probe_on_fixture() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/1706.03762.pdf");
+        if !fixture.is_file() || find_pdfium_lib().is_none() {
+            return;
+        }
+        let (_pdfium, engine) = pdfium_engine();
+        let doc = engine.open(&fixture, None).expect("open fixture");
+
+        let total = doc.pages().len();
+        let mut probed = 0usize;
+        let mut pages_with_links = 0usize;
+        let mut with_dest_y = 0usize;
+        for page_index in 0..total {
+            let links = extract_page_links(&doc, page_index);
+            assert!(links.len() <= MAX_LINKS_PER_PAGE);
+            if !links.is_empty() {
+                pages_with_links += 1;
+            }
+            for link in &links {
+                assert!(!link.from_text);
+                assert!(!matches!(link.target, LinkTarget::Blocked(_)));
+                assert!(link.rect.x0 <= link.rect.x1 && link.rect.y0 <= link.rect.y1);
+                assert!(link.rect.y0 >= 0.0 && link.rect.y1 <= 1.0);
+                if let Some(y) = link.dest_y {
+                    assert!((0.0..=1.0).contains(&y), "dest_y {y} out of range");
+                    with_dest_y += 1;
+                }
+                let cx = (link.rect.x0 + link.rect.x1) / 2.0;
+                let cy = (link.rect.y0 + link.rect.y1) / 2.0;
+                let px = (cx.clamp(0.0, 0.999) * 1000.0).round() as u32;
+                let py = (cy.clamp(0.0, 0.999) * 1000.0).round() as u32;
+                let found = link_target_at_cropped_pixel(
+                    &doc,
+                    page_index,
+                    CropBox::full(),
+                    1000,
+                    1000,
+                    px,
+                    py,
+                );
+                assert!(
+                    found.is_some(),
+                    "no link under {px},{py} on page {page_index}"
+                );
+                assert!(
+                    links
+                        .iter()
+                        .any(|other| found.as_ref() == Some(&other.target)),
+                    "probe {found:?} at {px},{py} page {page_index} not in {:?}",
+                    links.iter().map(|l| &l.target).collect::<Vec<_>>()
+                );
+                probed += 1;
+                if probed >= 6 {
+                    break;
+                }
+            }
+            if probed >= 6 {
+                break;
+            }
+        }
+        assert!(
+            pages_with_links > 0,
+            "fixture 1706.03762 exposes no link annotations"
+        );
+        assert!(probed > 0);
+        eprintln!(
+            "1706.03762: {pages_with_links} pages with links, {probed} probed, {with_dest_y} with dest_y"
+        );
+    }
+
+    #[test]
+    fn extract_page_arxiv_mentions_on_fixture() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/1706.03762.pdf");
+        if !fixture.is_file() || find_pdfium_lib().is_none() {
+            return;
+        }
+        let (_pdfium, engine) = pdfium_engine();
+        let doc = engine.open(&fixture, None).expect("open fixture");
+
+        let links = extract_page_links(&doc, 0);
+        let mentions = extract_page_arxiv_mentions(&doc, 0, &links);
+        let text = extract_page_text(&doc, 0).expect("page text");
+        if text.contains("arXiv:") {
+            assert!(
+                !mentions.is_empty(),
+                "page text contains arXiv: but no mention links were extracted"
+            );
+        }
+        for link in &mentions {
+            assert!(link.from_text);
+            assert!(link.dest_y.is_none());
+            assert!(link.rect.x1 > link.rect.x0 && link.rect.y1 > link.rect.y0);
+            assert!(
+                matches!(&link.target, LinkTarget::Web(url) if url.starts_with("https://arxiv.org/abs/")),
+                "unexpected mention target {:?}",
+                link.target
+            );
+        }
+
+        let mut merged = links.clone();
+        merged.extend(mentions.iter().cloned());
+        assert!(extract_page_arxiv_mentions(&doc, 0, &merged).is_empty());
+
+        let same_id = [PageLink {
+            rect: NormRect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 0.0,
+                y1: 0.0,
+            },
+            target: LinkTarget::Web("https://arxiv.org/abs/1706.03762".into()),
+            dest_y: None,
+            from_text: false,
+        }];
+        let suppressed = extract_page_arxiv_mentions(&doc, 0, &same_id);
+        assert!(
+            suppressed.iter().all(
+                |link| matches!(&link.target, LinkTarget::Web(url) if !url.contains("1706.03762"))
+            ),
+            "identity dedupe kept {:?}",
+            suppressed
+                .iter()
+                .map(|link| &link.target)
+                .collect::<Vec<_>>()
+        );
     }
 }

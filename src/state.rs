@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Result, bail};
 use sha2::{Digest, Sha256};
 
 use crate::layout::FitMode;
@@ -18,6 +18,7 @@ pub struct DocState {
     pub ink_mode: InkMode,
     pub view_mode: ViewMode,
     pub page_frac: Option<f32>,
+    pub spread_dual: bool,
 }
 
 impl Default for DocState {
@@ -31,13 +32,13 @@ impl Default for DocState {
             ink_mode: InkMode::Theme,
             view_mode: ViewMode::Continuous,
             page_frac: None,
+            spread_dual: false,
         }
     }
 }
 
 pub fn state_dir() -> Result<PathBuf> {
-    let base = dirs::cache_dir().context("could not determine cache directory")?;
-    Ok(base.join("hoja").join("state"))
+    crate::paths::state_root()
 }
 
 fn key_filename(key: &str) -> String {
@@ -55,8 +56,17 @@ fn clamp_frac(value: f32) -> Option<f32> {
     }
 }
 
+fn is_symlinked(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
 pub fn load_state(dir: &Path, key: &str) -> Option<DocState> {
     let path = dir.join(key_filename(key));
+    if is_symlinked(&path) {
+        return None;
+    }
     let content = fs::read_to_string(path).ok()?;
     let mut state = DocState::default();
     for line in content.lines() {
@@ -100,6 +110,9 @@ pub fn load_state(dir: &Path, key: &str) -> Option<DocState> {
             "page_frac" => {
                 state.page_frac = v.trim().parse::<f32>().ok().and_then(clamp_frac);
             }
+            "spread" => {
+                state.spread_dual = v.trim() == "dual";
+            }
             _ => {}
         }
     }
@@ -107,8 +120,11 @@ pub fn load_state(dir: &Path, key: &str) -> Option<DocState> {
 }
 
 pub fn save_state(dir: &Path, key: &str, state: DocState) -> Result<()> {
-    fs::create_dir_all(dir)?;
+    crate::paths::ensure_private_dir(dir)?;
     let path = dir.join(key_filename(key));
+    if is_symlinked(&path) {
+        bail!("refusing to write through symlink: {}", path.display());
+    }
     let fit = match state.fit_mode {
         FitMode::Width => "width",
         FitMode::Page => "page",
@@ -128,7 +144,10 @@ pub fn save_state(dir: &Path, key: &str, state: DocState) -> Result<()> {
     if let Some(frac) = state.page_frac.and_then(clamp_frac) {
         content.push_str(&format!("page_frac={frac:.4}\n"));
     }
-    fs::write(path, content)?;
+    if state.spread_dual {
+        content.push_str("spread=dual\n");
+    }
+    crate::paths::write_private_file(&path, content.as_bytes(), true)?;
     Ok(())
 }
 
@@ -154,6 +173,7 @@ mod tests {
             ink_mode: InkMode::Paper,
             view_mode: ViewMode::Continuous,
             page_frac: None,
+            spread_dual: false,
         };
         save_state(&tmp, "arxiv:1706.03762", original).expect("save");
         let loaded = load_state(&tmp, "arxiv:1706.03762").expect("load");
@@ -202,6 +222,7 @@ mod tests {
             ink_mode: InkMode::Theme,
             view_mode: ViewMode::Single,
             page_frac: Some(0.4213),
+            spread_dual: false,
         };
         save_state(&tmp, "url:https://example.com/a.pdf", original).expect("save");
         let raw = fs::read_to_string(tmp.join(key_filename("url:https://example.com/a.pdf")))
@@ -252,6 +273,77 @@ mod tests {
         let loaded = load_state(&tmp, "garbage").expect("load");
         assert_eq!(loaded.view_mode, ViewMode::Continuous);
         assert_eq!(loaded.page_frac, Some(0.5));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn spread_dual_round_trips() {
+        let tmp = temp_dir("spread");
+        let original = DocState {
+            spread_dual: true,
+            ..DocState::default()
+        };
+        save_state(&tmp, "arxiv:1706.03762", original).expect("save");
+        let raw =
+            fs::read_to_string(tmp.join(key_filename("arxiv:1706.03762"))).expect("read saved");
+        assert!(raw.contains("spread=dual\n"), "{raw}");
+        let loaded = load_state(&tmp, "arxiv:1706.03762").expect("load");
+        assert!(loaded.spread_dual);
+
+        save_state(&tmp, "arxiv:1706.03762", DocState::default()).expect("save single");
+        let raw =
+            fs::read_to_string(tmp.join(key_filename("arxiv:1706.03762"))).expect("read saved");
+        assert!(!raw.contains("spread="), "{raw}");
+        let loaded = load_state(&tmp, "arxiv:1706.03762").expect("load");
+        assert!(!loaded.spread_dual);
+
+        let path = tmp.join(key_filename("weird"));
+        fs::write(&path, "spread=triple\n").expect("write");
+        let loaded = load_state(&tmp, "weird").expect("load");
+        assert!(!loaded.spread_dual);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn legacy_state_defaults_spread_dual_false() {
+        let tmp = temp_dir("legacy-spread");
+        fs::create_dir_all(&tmp).expect("mkdir");
+        fs::write(tmp.join(key_filename("legacy")), "page=2\nview=page\n").expect("write");
+        let loaded = load_state(&tmp, "legacy").expect("load");
+        assert!(!loaded.spread_dual);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_state_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = temp_dir("mode");
+        save_state(&tmp, "mode", DocState::default()).expect("save");
+        let mode = fs::metadata(tmp.join(key_filename("mode")))
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn state_rejects_symlinked_file() {
+        let tmp = temp_dir("state-symlink");
+        fs::create_dir_all(&tmp).expect("mkdir");
+        let target = tmp.join("target.txt");
+        fs::write(&target, "page=99\n").expect("target");
+        let link = tmp.join(key_filename("linked"));
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        assert!(load_state(&tmp, "linked").is_none());
+
+        let err = save_state(&tmp, "linked", DocState::default()).expect_err("symlink rejected");
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+        assert_eq!(fs::read_to_string(&target).expect("target"), "page=99\n");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

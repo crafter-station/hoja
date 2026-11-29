@@ -1,6 +1,6 @@
 ---
 name: rex
-description: Drive hoja from a coding agent in Rex. Load when a paper should appear beside the agent pane, when you need to see what the human is reading, when you push documents into a live reader in the background, or when you need a split fallback because no reader is running.
+description: Drive hoja from a coding agent in Rex. Load when a paper should appear beside the agent pane, when you need to see what the human is reading, when you search across every open document in the stack, when you push documents into a live reader in the background, or when you need a split fallback because no reader is running.
 ---
 
 # hoja in Rex
@@ -94,6 +94,17 @@ Splits launched by the plugin export `HOJA_ANCHOR` with the spawning pane id, so
 The reader keeps one stack per repo. Inside the TUI the human moves with `[` and `]` for previous and next document, `b` for the switcher, `'` for the last document, `x` to close one, and `T` to read annotations across the whole stack. Each document remembers its own page and zoom.
 
 This means you do not need a second split for a second paper. Push it with `hoja ctl open` and let the human switch.
+
+## Search the whole stack
+
+When you do not know which paper holds a phrase, ask the reader instead of opening each one:
+
+```sh
+hoja ctl search "scaled dot-product attention"
+hoja ctl search "ablation" --limit 20 --json
+```
+
+Hits carry the document title, the 1-based page, and a snippet, so you can read the page with `hoja ctl switch` plus `hoja ctl goto --page N`, or with `hoja <source> --text -p N`. The JSON reply also reports `truncated` and `searched_docs` when the stack was too large for one frame. Inside the TUI the human gets the same index with `F`, and `Backspace` returns them to where they started.
 
 ## Split fallback
 

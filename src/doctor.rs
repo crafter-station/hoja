@@ -19,6 +19,21 @@ fn command_version(bin: &str) -> Option<String> {
     Some(text.lines().next().unwrap_or("").trim().to_string())
 }
 
+fn allow_passthrough_line() -> String {
+    let mut cmd = Command::new("tmux");
+    cmd.arg("show").arg("-gv").arg("allow-passthrough");
+    let value =
+        match crate::compile::run_with_timeout(cmd, Duration::from_secs(2), 4096, 4096, None) {
+            Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            Err(_) => String::new(),
+        };
+    match value.as_str() {
+        "on" | "all" => format!("allow-passthrough: {value}"),
+        "off" => "allow-passthrough: off (run: tmux set -g allow-passthrough on)".to_string(),
+        _ => "allow-passthrough: unknown (hint: set -g allow-passthrough on)".to_string(),
+    }
+}
+
 pub fn run_doctor() -> Result<()> {
     let term_program = std::env::var("TERM_PROGRAM").unwrap_or_else(|_| "unknown".into());
     let metrics = TerminalMetrics::query();
@@ -35,6 +50,7 @@ pub fn run_doctor() -> Result<()> {
 
     println!("hoja doctor");
     println!("-----------");
+    println!("data root:      {}", crate::paths::describe_data_root());
     println!("terminal:       {term_program}");
     println!(
         "pane:           {}x{} cells ({}x{} px, cell {}x{} px)",
@@ -48,6 +64,12 @@ pub fn run_doctor() -> Result<()> {
     println!("kitty graphics: {}", if kitty_ok { "yes" } else { "no" });
     if kitty_ok {
         println!("kitty transport: {}", kitty_transport.label());
+    }
+    let tmux = crate::kitty::tmux_active();
+    println!("tmux:           {}", if tmux { "yes" } else { "no" });
+    if tmux {
+        println!("passthrough wrapping: on");
+        println!("{}", allow_passthrough_line());
     }
     println!(
         "theme (osc):    {} (bg {} \x1b[48;2;{};{};{}m  \x1b[0m, fg {} \x1b[48;2;{};{};{}m  \x1b[0m)",

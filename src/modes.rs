@@ -39,27 +39,65 @@ impl ViewMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpreadMode {
+    #[default]
+    Single,
+    Dual,
+}
+
+impl SpreadMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Single => Self::Dual,
+            Self::Dual => Self::Single,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "1up",
+            Self::Dual => "2up",
+        }
+    }
+}
+
+pub const SPREAD_MIN_COLS: u16 = 160;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToolMode {
     #[default]
+    Read,
     Snip,
     Highlight,
     Note,
 }
 
 impl ToolMode {
-    pub fn badge(self) -> &'static str {
+    pub fn pill(self) -> &'static str {
         match self {
+            Self::Read => "READ",
             Self::Snip => "SNIP",
             Self::Highlight => "HL",
             Self::Note => "NOTE",
         }
     }
 
+    #[allow(dead_code)]
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Read => "drag to select text",
+            Self::Snip => "drag to snip",
+            Self::Highlight => "drag to highlight",
+            Self::Note => "drag or click for note",
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
+            Self::Read => Self::Snip,
             Self::Snip => Self::Highlight,
             Self::Highlight => Self::Note,
-            Self::Note => Self::Snip,
+            Self::Note => Self::Read,
         }
     }
 }
@@ -142,12 +180,59 @@ mod tests {
     }
 
     #[test]
+    fn spread_toggle() {
+        assert_eq!(SpreadMode::default(), SpreadMode::Single);
+        assert_eq!(SpreadMode::Single.toggle(), SpreadMode::Dual);
+        assert_eq!(SpreadMode::Dual.toggle(), SpreadMode::Single);
+        assert_eq!(SpreadMode::default().toggle().toggle(), SpreadMode::Single);
+    }
+
+    #[test]
+    fn spread_label() {
+        assert_eq!(SpreadMode::Single.label(), "1up");
+        assert_eq!(SpreadMode::Dual.label(), "2up");
+        assert_eq!(SPREAD_MIN_COLS, 160);
+    }
+
+    #[test]
     fn next() {
+        assert_eq!(ToolMode::default(), ToolMode::Read);
+        assert_eq!(ToolMode::Read.next(), ToolMode::Snip);
         assert_eq!(ToolMode::Snip.next(), ToolMode::Highlight);
         assert_eq!(ToolMode::Highlight.next(), ToolMode::Note);
-        assert_eq!(ToolMode::Note.next(), ToolMode::Snip);
-        assert_eq!(ToolMode::default().badge(), "SNIP");
-        assert_eq!(ToolMode::Note.badge(), "NOTE");
+        assert_eq!(ToolMode::Note.next(), ToolMode::Read);
+        assert_eq!(ToolMode::default().pill(), "READ");
+        assert_eq!(ToolMode::Snip.pill(), "SNIP");
+        assert_eq!(ToolMode::Highlight.pill(), "HL");
+        assert_eq!(ToolMode::Note.pill(), "NOTE");
         assert_eq!(HighlightColor::Mint.name(), "mint");
+    }
+
+    #[test]
+    fn tool_cycle_returns_to_read_after_four_steps() {
+        let mut tool = ToolMode::default();
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(tool);
+            tool = tool.next();
+        }
+        assert_eq!(
+            seen,
+            vec![
+                ToolMode::Read,
+                ToolMode::Snip,
+                ToolMode::Highlight,
+                ToolMode::Note
+            ]
+        );
+        assert_eq!(tool, ToolMode::Read);
+    }
+
+    #[test]
+    fn tool_hints_match_pills() {
+        assert_eq!(ToolMode::Read.hint(), "drag to select text");
+        assert_eq!(ToolMode::Snip.hint(), "drag to snip");
+        assert_eq!(ToolMode::Highlight.hint(), "drag to highlight");
+        assert_eq!(ToolMode::Note.hint(), "drag or click for note");
     }
 }

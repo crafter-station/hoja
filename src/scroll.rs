@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 
 use crate::doc::RenderedPage;
 use crate::layout::{CropBox, DocCrops, FitMode, NormRect, fitted_render_plan};
-use crate::modes::ViewMode;
+use crate::modes::{SpreadMode, ViewMode};
 use crate::recolor::{InkMode, PixelRect};
 use crate::theme::{Rgb, Theme};
 
@@ -11,6 +11,7 @@ use crate::theme::{Rgb, Theme};
 pub struct PageSlot {
     pub page: usize,
     pub y: u64,
+    pub x: u32,
     pub w: u32,
     pub h: u32,
 }
@@ -27,6 +28,33 @@ pub struct StripLayout {
     pub gap: u32,
     pub total_h: u64,
     pub strip_w: u32,
+    pub spread: SpreadMode,
+    pub page_view_w: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fitted_page_size(
+    dims: &[(f32, f32)],
+    crops: &DocCrops,
+    crop_on: bool,
+    measured: &[Option<(u32, u32)>],
+    page: usize,
+    view_w: u32,
+    view_h: u32,
+    fit: FitMode,
+    zoom: f32,
+) -> (u32, u32) {
+    let crop = if crop_on {
+        crops.for_page(page as i32)
+    } else {
+        CropBox::full()
+    };
+    let (w, h) = measured.get(page).copied().flatten().unwrap_or_else(|| {
+        let (pw, ph) = dims.get(page).copied().unwrap_or((612.0, 792.0));
+        let plan = fitted_render_plan(pw, ph, crop, view_w, view_h, fit, zoom);
+        (plan.pred_w, plan.pred_h)
+    });
+    (w.max(1), h.max(1))
 }
 
 impl StripLayout {
@@ -44,6 +72,39 @@ impl StripLayout {
         mode: ViewMode,
         single_page: usize,
     ) -> Self {
+        Self::build_spread(
+            dims,
+            crops,
+            crop_on,
+            measured,
+            view_w,
+            view_h,
+            fit,
+            zoom,
+            gap,
+            mode,
+            single_page,
+            SpreadMode::Single,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_spread(
+        dims: &[(f32, f32)],
+        crops: &DocCrops,
+        crop_on: bool,
+        measured: &[Option<(u32, u32)>],
+        view_w: u32,
+        view_h: u32,
+        fit: FitMode,
+        zoom: f32,
+        gap: u32,
+        mode: ViewMode,
+        single_page: usize,
+        spread: SpreadMode,
+        spread_gutter: u32,
+    ) -> Self {
         let pages: Vec<usize> = match mode {
             ViewMode::Continuous => (0..dims.len()).collect(),
             ViewMode::Single => {
@@ -58,40 +119,123 @@ impl StripLayout {
             ViewMode::Continuous => gap,
             ViewMode::Single => 0,
         };
+        let effective_spread = match mode {
+            ViewMode::Continuous => spread,
+            ViewMode::Single => SpreadMode::Single,
+        };
 
-        let mut slots = Vec::with_capacity(pages.len());
-        let mut y = 0u64;
-        for &page in &pages {
-            let crop = if crop_on {
-                crops.for_page(page as i32)
-            } else {
-                CropBox::full()
+        if effective_spread == SpreadMode::Single {
+            let mut slots = Vec::with_capacity(pages.len());
+            let mut y = 0u64;
+            for &page in &pages {
+                let (w, h) = fitted_page_size(
+                    dims, crops, crop_on, measured, page, view_w, view_h, fit, zoom,
+                );
+                slots.push(PageSlot {
+                    page,
+                    y,
+                    x: 0,
+                    w,
+                    h,
+                });
+                y = y
+                    .saturating_add(h as u64)
+                    .saturating_add(effective_gap as u64);
+            }
+
+            let total_h = slots
+                .last()
+                .map(|slot| slot.y.saturating_add(slot.h as u64))
+                .unwrap_or(0);
+            let widest = slots.iter().map(|slot| slot.w).max().unwrap_or(0);
+            let strip_w = view_w.max(widest).max(1);
+            for slot in &mut slots {
+                slot.x = strip_w.saturating_sub(slot.w) / 2;
+            }
+
+            return Self {
+                slots,
+                gap: effective_gap,
+                total_h,
+                strip_w,
+                spread: effective_spread,
+                page_view_w: view_w,
             };
-            let (w, h) = measured.get(page).copied().flatten().unwrap_or_else(|| {
-                let (pw, ph) = dims.get(page).copied().unwrap_or((612.0, 792.0));
-                let plan = fitted_render_plan(pw, ph, crop, view_w, view_h, fit, zoom);
-                (plan.pred_w, plan.pred_h)
-            });
-            let w = w.max(1);
-            let h = h.max(1);
-            slots.push(PageSlot { page, y, w, h });
-            y = y
-                .saturating_add(h as u64)
-                .saturating_add(effective_gap as u64);
         }
 
-        let total_h = slots
+        let gutter = spread_gutter.min(view_w / 4);
+        let page_view_w = (view_w.saturating_sub(gutter) / 2).max(1);
+        let sizes: Vec<(u32, u32)> = pages
+            .iter()
+            .map(|&page| {
+                fitted_page_size(
+                    dims,
+                    crops,
+                    crop_on,
+                    measured,
+                    page,
+                    page_view_w,
+                    view_h,
+                    fit,
+                    zoom,
+                )
+            })
+            .collect();
+
+        let mut rows: Vec<(u64, u32, u32, usize, Option<usize>)> =
+            Vec::with_capacity(sizes.len().div_ceil(2));
+        let mut y = 0u64;
+        let mut idx = 0usize;
+        while idx < sizes.len() {
+            let (wl, hl) = sizes[idx];
+            let right = (idx + 1 < sizes.len()).then_some(idx + 1);
+            let (wr, hr) = right.map(|ri| sizes[ri]).unwrap_or((wl, 0));
+            let row_w = wl.saturating_add(gutter).saturating_add(wr);
+            let row_h = hl.max(hr);
+            rows.push((y, row_w, row_h, idx, right));
+            y = y
+                .saturating_add(row_h as u64)
+                .saturating_add(effective_gap as u64);
+            idx += 2;
+        }
+
+        let total_h = rows
             .last()
-            .map(|slot| slot.y.saturating_add(slot.h as u64))
+            .map(|&(row_y, _, row_h, _, _)| row_y.saturating_add(row_h as u64))
             .unwrap_or(0);
-        let widest = slots.iter().map(|slot| slot.w).max().unwrap_or(0);
+        let widest = rows.iter().map(|row| row.1).max().unwrap_or(0);
         let strip_w = view_w.max(widest).max(1);
+
+        let mut slots = Vec::with_capacity(sizes.len());
+        for &(row_y, row_w, _, left, right) in &rows {
+            let left_x = strip_w.saturating_sub(row_w) / 2;
+            let (wl, hl) = sizes[left];
+            slots.push(PageSlot {
+                page: pages[left],
+                y: row_y,
+                x: left_x,
+                w: wl,
+                h: hl,
+            });
+            if let Some(ri) = right {
+                let (wr, hr) = sizes[ri];
+                slots.push(PageSlot {
+                    page: pages[ri],
+                    y: row_y,
+                    x: left_x.saturating_add(wl).saturating_add(gutter),
+                    w: wr,
+                    h: hr,
+                });
+            }
+        }
 
         Self {
             slots,
             gap: effective_gap,
             total_h,
             strip_w,
+            spread: effective_spread,
+            page_view_w,
         }
     }
 
@@ -112,9 +256,30 @@ impl StripLayout {
     }
 
     pub fn strip_x(&self, slot_idx: usize) -> u32 {
-        self.slots
-            .get(slot_idx)
-            .map(|slot| self.strip_w.saturating_sub(slot.w) / 2)
+        self.slots.get(slot_idx).map(|slot| slot.x).unwrap_or(0)
+    }
+
+    pub fn row_range(&self, slot_idx: usize) -> RangeInclusive<usize> {
+        if slot_idx >= self.slots.len() {
+            return slot_idx..=slot_idx;
+        }
+        let y = self.slots[slot_idx].y;
+        let mut start = slot_idx;
+        while start > 0 && self.slots[start - 1].y == y {
+            start -= 1;
+        }
+        let mut end = slot_idx;
+        while end + 1 < self.slots.len() && self.slots[end + 1].y == y {
+            end += 1;
+        }
+        start..=end
+    }
+
+    pub fn row_bottom(&self, slot_idx: usize) -> u64 {
+        self.row_range(slot_idx)
+            .filter_map(|idx| self.slots.get(idx))
+            .map(|slot| slot.y.saturating_add(slot.h as u64))
+            .max()
             .unwrap_or(0)
     }
 
@@ -136,7 +301,11 @@ impl StripLayout {
                 hi = mid;
             }
         }
-        lo.min(self.slots.len() - 1)
+        let mut idx = lo.min(self.slots.len() - 1);
+        while idx > 0 && self.slots[idx - 1].y == self.slots[idx].y {
+            idx -= 1;
+        }
+        idx
     }
 
     pub fn visible(&self, doc_y: u64, view_h: u32) -> RangeInclusive<usize> {
@@ -148,11 +317,12 @@ impl StripLayout {
             return 0..=last;
         }
         let start = self.slot_at_doc_y(doc_y);
-        let end = if view_h == 0 {
+        let end_row = if view_h == 0 {
             start
         } else {
             self.slot_at_doc_y(doc_y.saturating_add(view_h as u64 - 1))
         };
+        let end = *self.row_range(end_row).end();
         start..=end.min(last).max(start)
     }
 
@@ -189,16 +359,21 @@ impl StripLayout {
         }
         let dy = doc_y.saturating_add(vy as u64 - y_off);
         let dx = scroll_x.saturating_add(vx);
-        let slot_idx = self.slot_at_doc_y(dy);
-        let slot = *self.slots.get(slot_idx)?;
-        if dy < slot.y || dy >= slot.y.saturating_add(slot.h as u64) {
-            return None;
+        let row_start = self.slot_at_doc_y(dy);
+        for slot_idx in self.row_range(row_start) {
+            let Some(slot) = self.slots.get(slot_idx).copied() else {
+                continue;
+            };
+            if dy < slot.y || dy >= slot.y.saturating_add(slot.h as u64) {
+                continue;
+            }
+            let sx = slot.x;
+            if dx < sx || dx >= sx.saturating_add(slot.w) {
+                continue;
+            }
+            return Some((slot.page, dx - sx, (dy - slot.y) as u32));
         }
-        let sx = self.strip_x(slot_idx);
-        if dx < sx || dx >= sx.saturating_add(slot.w) {
-            return None;
-        }
-        Some((slot.page, dx - sx, (dy - slot.y) as u32))
+        None
     }
 
     pub fn visible_page_rect(
@@ -798,8 +973,9 @@ pub fn composite_viewport_styled<'a>(
             blit_page(buf, view_w, view_h, page, dst_x, dst_y);
         }
 
-        if si + 1 < layout.slots.len() && layout.gap > 0 {
-            let gap_y0 = slot.y.saturating_add(slot.h as u64);
+        let row_end = *layout.row_range(si).end();
+        if si == row_end && row_end + 1 < layout.slots.len() && layout.gap > 0 {
+            let gap_y0 = layout.row_bottom(si);
             for row in 0..layout.gap as u64 {
                 let screen_y = gap_y0 as i64 + row as i64 - doc_y as i64 + y_off as i64;
                 if screen_y < 0 || screen_y >= view_h as i64 {
@@ -968,18 +1144,21 @@ mod tests {
                 PageSlot {
                     page: 0,
                     y: 0,
+                    x: 100,
                     w: 600,
                     h: 1000
                 },
                 PageSlot {
                     page: 1,
                     y: 1010,
+                    x: 100,
                     w: 600,
                     h: 1000
                 },
                 PageSlot {
                     page: 2,
                     y: 2020,
+                    x: 100,
                     w: 600,
                     h: 1000
                 },
@@ -1212,6 +1391,45 @@ mod tests {
         assert_eq!(px(&buf, 600, 0, 1003), [200, 200, 200, 255]);
         assert_eq!(px(&buf, 600, 0, 1004), [40, 50, 60, 255]);
         assert_eq!(buf.len(), 600usize * 1200 * 4);
+    }
+
+    #[test]
+    fn zero_gap_stacks_pages_flush_without_divider() {
+        let layout = layout_with_measured(&[(600, 1000); 2], 0, 600, 1200);
+        assert_eq!(layout.gap, 0);
+        assert_eq!(
+            layout.slots[0].y + layout.slots[0].h as u64,
+            layout.slots[1].y,
+            "seamless pages must touch edge to edge"
+        );
+        assert_eq!(layout.total_h, 2000);
+
+        let page0 = solid_page(600, 1000, [10, 20, 30]);
+        let page1 = solid_page(600, 1000, [40, 50, 60]);
+        let lookup = |page: usize| -> Option<&RenderedPage> {
+            match page {
+                0 => Some(&page0),
+                1 => Some(&page1),
+                _ => None,
+            }
+        };
+        let crop = |_: usize| CropBox::full();
+        let mut buf = Vec::new();
+        composite_viewport(
+            &mut buf,
+            600,
+            1200,
+            &layout,
+            0,
+            0,
+            &lookup,
+            &crop,
+            colors(),
+            &[],
+        );
+        assert_eq!(px(&buf, 600, 0, 999), [10, 20, 30, 255]);
+        assert_eq!(px(&buf, 600, 300, 1000), [40, 50, 60, 255]);
+        assert_eq!(px(&buf, 600, 599, 1000), [40, 50, 60, 255]);
     }
 
     #[test]
@@ -1859,5 +2077,247 @@ mod tests {
             cache.insert(key, page, &[0]);
         }
         assert_eq!(cache.len(), 5, "page 0 of other docs must be evicted");
+    }
+
+    fn layout_spread(
+        sizes: &[(u32, u32)],
+        gap: u32,
+        view_w: u32,
+        view_h: u32,
+        gutter: u32,
+    ) -> StripLayout {
+        let dims = vec![(612.0, 792.0); sizes.len()];
+        let crops = DocCrops::uniform(sizes.len(), CropBox::full());
+        StripLayout::build_spread(
+            &dims,
+            &crops,
+            false,
+            &measured(sizes),
+            view_w,
+            view_h,
+            FitMode::Width,
+            1.0,
+            gap,
+            ViewMode::Continuous,
+            0,
+            SpreadMode::Dual,
+            gutter,
+        )
+    }
+
+    #[test]
+    fn spread_pairs_pages_into_rows() {
+        let layout = layout_spread(&[(380, 500); 5], 10, 800, 600, 40);
+        assert_eq!(layout.spread, SpreadMode::Dual);
+        assert_eq!(layout.page_view_w, 380);
+        assert_eq!(layout.slots.len(), 5);
+        assert_eq!(layout.strip_w, 800);
+        assert_eq!(layout.total_h, 1520);
+
+        let row_of = |page: usize| layout.slots[layout.slot_for_page(page).unwrap()];
+        assert_eq!(row_of(0).x, 0);
+        assert_eq!(row_of(1).x, 420);
+        assert_eq!(row_of(0).y, row_of(1).y);
+        assert_eq!(row_of(2).x, 0);
+        assert_eq!(row_of(3).x, 420);
+        assert_eq!(row_of(2).y, row_of(3).y);
+        assert_eq!(row_of(4).x, 0, "odd last page sits alone on the left");
+        assert_eq!(row_of(0).y, 0);
+        assert_eq!(row_of(2).y, 510);
+        assert_eq!(row_of(4).y, 1020);
+
+        assert_eq!(layout.row_range(1), 0..=1);
+        assert_eq!(layout.row_range(3), 2..=3);
+        assert_eq!(layout.row_range(4), 4..=4);
+        assert_eq!(layout.row_bottom(1), 500);
+        assert_eq!(layout.row_bottom(4), 1520);
+    }
+
+    #[test]
+    fn spread_gutter_clamps_and_splits_view() {
+        let wide = layout_spread(&[(100, 100); 2], 0, 1000, 600, 900);
+        assert_eq!(wide.page_view_w, 375, "gutter clamps to view_w / 4");
+
+        let none = layout_spread(&[(100, 100); 2], 0, 800, 600, 0);
+        assert_eq!(none.page_view_w, 400);
+
+        let tiny = layout_spread(&[(100, 100); 2], 0, 1, 600, 0);
+        assert_eq!(tiny.page_view_w, 1, "page view never collapses to zero");
+    }
+
+    #[test]
+    fn single_view_mode_ignores_dual_spread() {
+        let dims = vec![(612.0, 792.0); 3];
+        let crops = DocCrops::uniform(3, CropBox::full());
+        let layout = StripLayout::build_spread(
+            &dims,
+            &crops,
+            false,
+            &measured(&[(600, 1000); 3]),
+            800,
+            600,
+            FitMode::Width,
+            1.0,
+            10,
+            ViewMode::Single,
+            1,
+            SpreadMode::Dual,
+            40,
+        );
+        assert_eq!(layout.spread, SpreadMode::Single);
+        assert_eq!(layout.page_view_w, 800);
+        assert_eq!(layout.slots.len(), 1);
+        assert_eq!(layout.slots[0].page, 1);
+        assert_eq!(layout.slots[0].x, 100);
+        assert_eq!(layout.total_h, 1000);
+    }
+
+    #[test]
+    fn build_matches_build_spread_single() {
+        let sizes = [(600, 1000), (700, 900), (500, 1200), (600, 800)];
+        let dims = vec![(612.0, 792.0); sizes.len()];
+        let crops = DocCrops::uniform(sizes.len(), CropBox::full());
+        let plain = StripLayout::build(
+            &dims,
+            &crops,
+            false,
+            &measured(&sizes),
+            800,
+            600,
+            FitMode::Width,
+            1.0,
+            10,
+            ViewMode::Continuous,
+            0,
+        );
+        let explicit = StripLayout::build_spread(
+            &dims,
+            &crops,
+            false,
+            &measured(&sizes),
+            800,
+            600,
+            FitMode::Width,
+            1.0,
+            10,
+            ViewMode::Continuous,
+            0,
+            SpreadMode::Single,
+            24,
+        );
+        assert_eq!(plain, explicit);
+    }
+
+    #[test]
+    fn spread_viewport_to_page_hits_left_right_and_gutter() {
+        let layout = layout_spread(&[(380, 500); 3], 4, 800, 600, 40);
+        assert_eq!(
+            layout.viewport_to_page(100, 10, 0, 0, 600),
+            Some((0, 100, 10))
+        );
+        assert_eq!(
+            layout.viewport_to_page(379, 10, 0, 0, 600),
+            Some((0, 379, 10))
+        );
+        assert_eq!(layout.viewport_to_page(380, 10, 0, 0, 600), None, "gutter");
+        assert_eq!(layout.viewport_to_page(419, 10, 0, 0, 600), None, "gutter");
+        assert_eq!(
+            layout.viewport_to_page(430, 10, 0, 0, 600),
+            Some((1, 10, 10))
+        );
+        assert_eq!(
+            layout.viewport_to_page(799, 10, 0, 0, 600),
+            Some((1, 379, 10))
+        );
+        assert_eq!(layout.viewport_to_page(800, 10, 0, 0, 600), None);
+
+        assert_eq!(
+            layout.viewport_to_page(100, 10, 510, 0, 600),
+            Some((2, 100, 16))
+        );
+        assert_eq!(
+            layout.viewport_to_page(430, 10, 510, 0, 600),
+            None,
+            "solo page owns only the left column"
+        );
+    }
+
+    #[test]
+    fn spread_visible_includes_both_pages_of_row() {
+        let layout = layout_spread(&[(380, 500); 5], 4, 800, 150, 40);
+        assert_eq!(layout.visible(0, 100), 0..=1);
+        assert_eq!(
+            layout.visible(500, 100),
+            0..=3,
+            "row straddle adds next row"
+        );
+        assert_eq!(layout.visible(1000, 50), 2..=4);
+        assert_eq!(layout.visible(1500, 50), 4..=4);
+    }
+
+    #[test]
+    fn spread_composite_gap_bar_clears_taller_page() {
+        let sizes = [(300, 100), (300, 160), (300, 80)];
+        let layout = layout_spread(&sizes, 4, 640, 244, 20);
+        assert_eq!(layout.page_view_w, 310);
+        assert_eq!(layout.slots[0].x, 10);
+        assert_eq!(layout.slots[1].x, 330);
+        assert_eq!(layout.slots[0].y, 0);
+        assert_eq!(layout.slots[1].y, 0);
+        assert_eq!(layout.slots[2].y, 164);
+        assert_eq!(layout.row_bottom(0), 160);
+
+        let page0 = solid_page(300, 100, [10, 20, 30]);
+        let page1 = solid_page(300, 160, [40, 50, 60]);
+        let page2 = solid_page(300, 80, [70, 80, 90]);
+        let lookup = |page: usize| -> Option<&RenderedPage> {
+            match page {
+                0 => Some(&page0),
+                1 => Some(&page1),
+                2 => Some(&page2),
+                _ => None,
+            }
+        };
+        let crop = |_: usize| CropBox::full();
+        let mut buf = Vec::new();
+        composite_viewport(
+            &mut buf,
+            640,
+            244,
+            &layout,
+            0,
+            0,
+            &lookup,
+            &crop,
+            colors(),
+            &[],
+        );
+
+        let left = [10, 20, 30, 255];
+        let right = [40, 50, 60, 255];
+        let last = [70, 80, 90, 255];
+        let gutter = [0, 0, 0, 255];
+        let line = [200, 200, 200, 255];
+        let strip = [50, 50, 50, 255];
+
+        assert_eq!(px(&buf, 640, 100, 99), left);
+        assert_eq!(px(&buf, 640, 400, 159), right);
+        assert_eq!(
+            px(&buf, 640, 400, 100),
+            right,
+            "short left page must not paint a bar over the taller right page"
+        );
+        assert_eq!(px(&buf, 640, 10, 100), gutter, "column under short page");
+        assert_eq!(px(&buf, 640, 400, 160), line, "row bottom line spans width");
+        assert_eq!(px(&buf, 640, 400, 161), strip);
+        assert_eq!(px(&buf, 640, 400, 162), strip);
+        assert_eq!(px(&buf, 640, 400, 163), line);
+        assert_eq!(
+            px(&buf, 640, 100, 164),
+            last,
+            "next row starts below the bar"
+        );
+        assert_eq!(px(&buf, 640, 400, 164), gutter);
+        assert_eq!(layout.total_h, 244);
     }
 }

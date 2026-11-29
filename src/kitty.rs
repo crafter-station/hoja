@@ -1,5 +1,6 @@
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsRawFd;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -10,6 +11,46 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
 use crate::theme::read_tty_until;
+
+static TMUX_ACTIVE: OnceLock<bool> = OnceLock::new();
+
+pub fn tmux_active() -> bool {
+    *TMUX_ACTIVE.get_or_init(|| std::env::var_os("TMUX").is_some_and(|value| !value.is_empty()))
+}
+
+pub fn wrap_tmux_passthrough(apc: &str) -> String {
+    let escaped = apc.bytes().filter(|byte| *byte == b'\x1b').count();
+    let mut wrapped = String::with_capacity(apc.len() + escaped + 8);
+    wrapped.push_str("\x1bPtmux;");
+    for ch in apc.chars() {
+        if ch == '\x1b' {
+            wrapped.push('\x1b');
+        }
+        wrapped.push(ch);
+    }
+    wrapped.push_str("\x1b\\");
+    wrapped
+}
+
+fn wrap_if_tmux(apc: String) -> String {
+    if tmux_active() {
+        wrap_tmux_passthrough(&apc)
+    } else {
+        apc
+    }
+}
+
+fn emit_apc_mode(out: &mut impl Write, apc: &str, tmux: bool) -> io::Result<()> {
+    if tmux {
+        out.write_all(wrap_tmux_passthrough(apc).as_bytes())
+    } else {
+        out.write_all(apc.as_bytes())
+    }
+}
+
+fn emit_apc(out: &mut impl Write, apc: &str) -> io::Result<()> {
+    emit_apc_mode(out, apc, tmux_active())
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct TerminalMetrics {
@@ -99,8 +140,7 @@ pub fn probe_kitty_graphics(timeout: Duration) -> bool {
     }
 
     let mut stdout = io::stdout();
-    let sent = stdout
-        .write_all(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
+    let sent = emit_apc(&mut stdout, "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
         .and_then(|_| stdout.flush())
         .is_ok();
 
@@ -133,6 +173,7 @@ pub fn probe_kitty_transport(timeout: Duration) -> KittyTransport {
     }
 
     let mut chosen = KittyTransport::Direct;
+    // No reply (for example tmux swallowing passthrough answers) leaves the transport Direct.
     let mut got_kitty_reply = cfg!(not(unix));
 
     #[cfg(unix)]
@@ -140,13 +181,11 @@ pub fn probe_kitty_transport(timeout: Duration) -> KittyTransport {
         let name = format!("/hoja-q-{:x}", std::process::id() & 0xfffff);
         if write_shm_bytes(&name, &[0, 0, 0, 255]).is_ok() {
             let payload = STANDARD.encode(name.as_bytes());
+            let apc = format!("\x1b_Gi=32,s=1,v=1,S=4,a=q,t=s,f=32;{payload}\x1b\\");
             let mut stdout = io::stdout();
-            let sent = write!(
-                stdout,
-                "\x1b_Gi=32,s=1,v=1,S=4,a=q,t=s,f=32;{payload}\x1b\\"
-            )
-            .and_then(|_| stdout.flush())
-            .is_ok();
+            let sent = emit_apc(&mut stdout, &apc)
+                .and_then(|_| stdout.flush())
+                .is_ok();
             let ok = if sent {
                 let raw = read_tty_until(timeout, |buf| {
                     let s = String::from_utf8_lossy(buf);
@@ -170,13 +209,11 @@ pub fn probe_kitty_transport(timeout: Duration) -> KittyTransport {
         let path = temp_graphics_path(0);
         if write_temp_graphics_file(&path, &[0, 0, 0, 255]).is_ok() {
             let payload = STANDARD.encode(path.to_string_lossy().as_bytes());
+            let apc = format!("\x1b_Gi=33,s=1,v=1,S=4,a=q,t=t,f=32;{payload}\x1b\\");
             let mut stdout = io::stdout();
-            let sent = write!(
-                stdout,
-                "\x1b_Gi=33,s=1,v=1,S=4,a=q,t=t,f=32;{payload}\x1b\\"
-            )
-            .and_then(|_| stdout.flush())
-            .is_ok();
+            let sent = emit_apc(&mut stdout, &apc)
+                .and_then(|_| stdout.flush())
+                .is_ok();
             let ok = if sent {
                 let raw = read_tty_until(timeout, |buf| {
                     let s = String::from_utf8_lossy(buf);
@@ -201,12 +238,12 @@ pub fn probe_kitty_transport(timeout: Duration) -> KittyTransport {
 }
 
 pub fn clear_all_images(out: &mut impl Write) -> Result<()> {
-    out.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\")?;
+    emit_apc(out, "\x1b_Ga=d,d=A,q=2\x1b\\")?;
     Ok(())
 }
 
 pub fn delete_image(out: &mut impl Write, id: u32) -> Result<()> {
-    write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
+    emit_apc(out, &format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\"))?;
     Ok(())
 }
 
@@ -349,9 +386,9 @@ pub fn prepare_transmit_rgba(
         let name = shm_frame_name(std::process::id(), seq);
         if write_shm_bytes(&name, rgba).is_ok() {
             let payload = STANDARD.encode(name.as_bytes());
-            let escape = format!(
+            let escape = wrap_if_tmux(format!(
                 "\x1b_Ga=t,f=32,t=s,i={id},s={width},v={height},S={byte_len},q=2;{payload}\x1b\\"
-            );
+            ));
             return Ok(PreparedTransmit {
                 escape,
                 cleanup: Some(PreparedCleanup::Shm(name)),
@@ -363,9 +400,9 @@ pub fn prepare_transmit_rgba(
         let path = temp_graphics_path(seq);
         if write_temp_graphics_file(&path, rgba).is_ok() {
             let payload = STANDARD.encode(path.to_string_lossy().as_bytes());
-            let escape = format!(
+            let escape = wrap_if_tmux(format!(
                 "\x1b_Ga=t,f=32,t=t,i={id},s={width},v={height},S={byte_len},q=2;{payload}\x1b\\"
-            );
+            ));
             return Ok(PreparedTransmit {
                 escape,
                 cleanup: Some(PreparedCleanup::TempFile(path)),
@@ -427,10 +464,10 @@ impl KittyPresenter {
             let name = shm_frame_name(std::process::id(), seq);
             if write_shm_bytes(&name, rgba).is_ok() {
                 let payload = STANDARD.encode(name.as_bytes());
-                let res = write!(
-                    out,
+                let apc = format!(
                     "\x1b_Ga=t,f=32,t=s,i={id},s={width},v={height},S={byte_len},q=2;{payload}\x1b\\"
                 );
+                let res = emit_apc(out, &apc);
                 if res.is_err() {
                     unlink_shm(&name);
                 }
@@ -442,10 +479,10 @@ impl KittyPresenter {
             let path = temp_graphics_path(seq);
             if write_temp_graphics_file(&path, rgba).is_ok() {
                 let payload = STANDARD.encode(path.to_string_lossy().as_bytes());
-                let res = write!(
-                    out,
+                let apc = format!(
                     "\x1b_Ga=t,f=32,t=t,i={id},s={width},v={height},S={byte_len},q=2;{payload}\x1b\\"
                 );
+                let res = emit_apc(out, &apc);
                 if res.is_err() {
                     let _ = std::fs::remove_file(&path);
                 }
@@ -470,13 +507,20 @@ impl KittyPresenter {
         cols_span: u16,
         rows_span: u16,
     ) -> Result<()> {
-        write!(
+        place_crop_mode(
             out,
-            "\x1b[{};{}H\x1b_Ga=p,i={id},p={placement_id},x={src_x},y={src_y},w={src_w},h={src_h},c={cols_span},r={rows_span},C=1,q=2\x1b\\",
-            row + 1,
-            col + 1
-        )?;
-        Ok(())
+            id,
+            placement_id,
+            src_x,
+            src_y,
+            src_w,
+            src_h,
+            col,
+            row,
+            cols_span,
+            rows_span,
+            tmux_active(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -505,12 +549,11 @@ impl KittyPresenter {
             let name = shm_frame_name(std::process::id(), seq);
             if write_shm_bytes(&name, rgba).is_ok() {
                 let payload = STANDARD.encode(name.as_bytes());
-                let res = write!(
-                    out,
-                    "\x1b[{};{}H\x1b_Ga=T,f=32,t=s,i={id},s={width},v={height},S={byte_len},c={cols_span},r={rows_span},C=1,q=2;{payload}\x1b\\",
-                    row + 1,
-                    col + 1
+                let apc = format!(
+                    "\x1b_Ga=T,f=32,t=s,i={id},s={width},v={height},S={byte_len},c={cols_span},r={rows_span},C=1,q=2;{payload}\x1b\\"
                 );
+                let pos = write!(out, "\x1b[{};{}H", row + 1, col + 1);
+                let res = pos.and_then(|_| emit_apc(out, &apc));
                 if res.is_err() {
                     unlink_shm(&name);
                 }
@@ -522,12 +565,11 @@ impl KittyPresenter {
             let path = temp_graphics_path(seq);
             if write_temp_graphics_file(&path, rgba).is_ok() {
                 let payload = STANDARD.encode(path.to_string_lossy().as_bytes());
-                let res = write!(
-                    out,
-                    "\x1b[{};{}H\x1b_Ga=T,f=32,t=t,i={id},s={width},v={height},S={byte_len},c={cols_span},r={rows_span},C=1,q=2;{payload}\x1b\\",
-                    row + 1,
-                    col + 1
+                let apc = format!(
+                    "\x1b_Ga=T,f=32,t=t,i={id},s={width},v={height},S={byte_len},c={cols_span},r={rows_span},C=1,q=2;{payload}\x1b\\"
                 );
+                let pos = write!(out, "\x1b[{};{}H", row + 1, col + 1);
+                let res = pos.and_then(|_| emit_apc(out, &apc));
                 if res.is_err() {
                     let _ = std::fs::remove_file(&path);
                 }
@@ -548,6 +590,29 @@ impl KittyPresenter {
             rows_span,
         )
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_crop_mode(
+    out: &mut impl Write,
+    id: u32,
+    placement_id: u32,
+    src_x: u32,
+    src_y: u32,
+    src_w: u32,
+    src_h: u32,
+    col: u16,
+    row: u16,
+    cols_span: u16,
+    rows_span: u16,
+    tmux: bool,
+) -> Result<()> {
+    write!(out, "\x1b[{};{}H", row + 1, col + 1)?;
+    let apc = format!(
+        "\x1b_Ga=p,i={id},p={placement_id},x={src_x},y={src_y},w={src_w},h={src_h},c={cols_span},r={rows_span},C=1,q=2\x1b\\"
+    );
+    emit_apc_mode(out, &apc, tmux)?;
+    Ok(())
 }
 
 fn transmit_rgba_direct_with_scratch(
@@ -576,14 +641,14 @@ fn transmit_rgba_direct_with_scratch(
     for (idx, chunk) in chunks.iter().enumerate() {
         let more = if idx + 1 < chunks.len() { 1 } else { 0 };
         let payload = std::str::from_utf8(chunk)?;
-        if idx == 0 {
-            write!(
-                out,
+        let apc = if idx == 0 {
+            format!(
                 "\x1b_Ga=t,f=24,o=z,t=d,i={id},s={width},v={height},m={more},q=2;{payload}\x1b\\"
-            )?;
+            )
         } else {
-            write!(out, "\x1b_Gm={more};{payload}\x1b\\")?;
-        }
+            format!("\x1b_Gm={more};{payload}\x1b\\")
+        };
+        emit_apc(out, &apc)?;
     }
     Ok(())
 }
@@ -620,14 +685,14 @@ fn present_rgba_direct_with_scratch(
     for (idx, chunk) in chunks.iter().enumerate() {
         let more = if idx + 1 < chunks.len() { 1 } else { 0 };
         let payload = std::str::from_utf8(chunk)?;
-        if idx == 0 {
-            write!(
-                out,
+        let apc = if idx == 0 {
+            format!(
                 "\x1b_Ga=T,f=24,o=z,t=d,i={id},s={width},v={height},c={cols_span},r={rows_span},C=1,m={more},q=2;{payload}\x1b\\"
-            )?;
+            )
         } else {
-            write!(out, "\x1b_Gm={more};{payload}\x1b\\")?;
-        }
+            format!("\x1b_Gm={more};{payload}\x1b\\")
+        };
+        emit_apc(out, &apc)?;
     }
     Ok(())
 }
@@ -746,6 +811,73 @@ mod tests {
             text,
             "\x1b[1;29H\x1b_Ga=p,i=42,p=1,x=0,y=320,w=2400,h=1440,c=92,r=35,C=1,q=2\x1b\\"
         );
+    }
+
+    #[test]
+    fn wrap_tmux_passthrough_matches_golden_bytes() {
+        assert_eq!(
+            wrap_tmux_passthrough("\x1b_Ga=d,d=A\x1b\\"),
+            "\x1bPtmux;\x1b\x1b_Ga=d,d=A\x1b\x1b\\\x1b\\"
+        );
+    }
+
+    #[test]
+    fn wrap_tmux_passthrough_doubles_inner_escapes_only() {
+        let apc = "\x1b_Ga=d,d=A\x1b\\";
+        let wrapped = wrap_tmux_passthrough(apc);
+        let body = wrapped
+            .strip_prefix("\x1bPtmux;")
+            .and_then(|rest| rest.strip_suffix("\x1b\\"))
+            .expect("balanced dcs wrapper");
+        let input_escapes = apc.matches('\x1b').count();
+        assert_eq!(body.matches('\x1b').count(), input_escapes * 2);
+        assert_eq!(wrapped.matches('\x1b').count(), input_escapes * 2 + 2);
+        assert_eq!(wrapped.matches("\x1bPtmux;").count(), 1);
+        let mut chars = body.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' {
+                assert_eq!(chars.next(), Some('\x1b'), "lone ESC inside dcs body");
+            }
+        }
+    }
+
+    #[test]
+    fn emit_apc_mode_is_byte_identical_raw_and_wrapped_in_tmux() {
+        let apc = "\x1b_Ga=d,d=A,q=2\x1b\\";
+
+        let mut raw = Vec::new();
+        emit_apc_mode(&mut raw, apc, false).expect("raw emit");
+        assert_eq!(raw, apc.as_bytes());
+
+        let mut wrapped = Vec::new();
+        emit_apc_mode(&mut wrapped, apc, true).expect("tmux emit");
+        let text = String::from_utf8(wrapped).expect("utf8");
+        assert_eq!(text, wrap_tmux_passthrough(apc));
+        assert!(text.starts_with("\x1bPtmux;"));
+        assert!(text.ends_with("\x1b\\"));
+        assert_eq!(text.matches('\x1b').count(), 6);
+    }
+
+    #[test]
+    fn clear_and_delete_image_emit_raw_apc_without_tmux() {
+        let mut out = Vec::new();
+        clear_all_images(&mut out).expect("clear");
+        delete_image(&mut out, 5).expect("delete");
+        let text = String::from_utf8(out).expect("utf8");
+        assert_eq!(text, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=I,i=5,q=2\x1b\\");
+    }
+
+    #[test]
+    fn place_crop_under_tmux_keeps_cup_raw_before_dcs() {
+        let mut out = Vec::new();
+        place_crop_mode(&mut out, 42, 1, 0, 320, 2400, 1440, 28, 0, 92, 35, true)
+            .expect("place_crop");
+        let text = String::from_utf8(out).expect("utf8");
+        let apc = "\x1b_Ga=p,i=42,p=1,x=0,y=320,w=2400,h=1440,c=92,r=35,C=1,q=2\x1b\\";
+        assert!(text.starts_with("\x1b[1;29H\x1bPtmux;\x1b\x1b_Ga=p,i=42"));
+        assert_eq!(text, format!("\x1b[1;29H{}", wrap_tmux_passthrough(apc)));
+        assert_eq!(text.matches("\x1bPtmux;").count(), 1);
+        assert_eq!(text.matches("\x1b[1;29H").count(), 1);
     }
 
     #[test]
