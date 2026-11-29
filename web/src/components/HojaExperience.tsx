@@ -14,7 +14,11 @@ import { CH1_TELEMETRY, FINALE_SUB, HERO_H1, HERO_LEAD } from "@/lib/site-copy";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import Lenis from "lenis";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { HojaMark } from "./HojaMark";
+import { SiteHeader } from "./SiteHeader";
+import { THEME_EVENT } from "./ThemeToggle";
 
 interface BoxRect {
   left: number;
@@ -149,35 +153,52 @@ const POST_INSTALL_COMMANDS: InstallCommand[] = [
 
 const CHAPTER_WORLD: Record<
   ChapterId,
-  { bg: string; glow: string; telemetry: string; hint: string }
+  {
+    bg: string;
+    glow: string;
+    lightBg: string;
+    lightGlow: string;
+    telemetry: string;
+    hint: string;
+  }
 > = {
   1: {
     bg: "#0b0b0e",
     glow: "#1e1c22",
+    lightBg: "#f6f5f0",
+    lightGlow: "#e9e5da",
     telemetry: CH1_TELEMETRY,
     hint: "Scroll to scrub ↓",
   },
   2: {
     bg: "#0c0d10",
     glow: "#191b22",
+    lightBg: "#f5f4ef",
+    lightGlow: "#e7e7dd",
     telemetry: "Auto-Crop · −25.9% margin · arXiv stamp stripped",
     hint: "02 · Margins → Split ↓",
   },
   3: {
     bg: "#0a0a0d",
     glow: "#1f1714",
+    lightBg: "#f7f4ee",
+    lightGlow: "#eee2d3",
     telemetry: "Handoff · 2× region.png · OSC 52 clipboard path",
     hint: "03 · Equation → Agent ↓",
   },
   4: {
     bg: "#0a0b0e",
     glow: "#1c1522",
+    lightBg: "#f6f3ee",
+    lightGlow: "#eee3e3",
     telemetry: "Bidirectional · solid human · dashed agent · GPU a=p",
     hint: "04 · Agent <-> Reader ↓",
   },
   5: {
     bg: "#09090b",
     glow: "#1d1612",
+    lightBg: "#f7f5f0",
+    lightGlow: "#f0e5d8",
     telemetry: "Live Watch · typst + mitex · --watch",
     hint: "hoja.crafter.run",
   },
@@ -237,71 +258,9 @@ function computeAspectNoteWindow(
 
 // Ch 4 bidirectional annotation geometry in paper UV (top-left origin),
 // snapped to the paragraph above Equation (1) and to Equation (1) itself.
-const ANNOT_HUMAN_RECT = { x: 0.145, y: 0.296, w: 0.452, h: 0.0128 };
-const ANNOT_AGENT_RECT = { x: 0.32, y: 0.408, w: 0.468, h: 0 };
-const ANNOT_BADGE_ANCHOR = { x: 0.812, y: 0.3905 };
-
-function HojaMark({ size = 24 }: { size?: number }) {
-  const h = Math.round(size * (64 / 56));
-  return (
-    <svg
-      width={size}
-      height={h}
-      viewBox="0 0 56 64"
-      fill="none"
-      aria-hidden="true"
-    >
-      <rect
-        x="6"
-        y="6"
-        width="44"
-        height="52"
-        rx="6"
-        fill="#18181B"
-        stroke="#F4F4F5"
-        strokeWidth="2.2"
-      />
-      <path
-        d="M36 6V18C36 19.1046 36.8954 20 38 20H50"
-        stroke="#F4F4F5"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M36 6L50 20"
-        stroke="#F4F4F5"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M15 26H31"
-        stroke="#A1A1AA"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M15 35H25L21 39.5L25 44H15"
-        stroke="#F97316"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M30 39.5H40"
-        stroke="#F4F4F5"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M15 50H35"
-        stroke="#52525B"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
+const ANNOT_HUMAN_RECT = { x: 0.134, y: 0.2995, w: 0.568, h: 0.0155 };
+const ANNOT_AGENT_RECT = { x: 0.322, y: 0.4045, w: 0.368, h: 0 };
+const ANNOT_BADGE_ANCHOR = { x: 0.704, y: 0.376 };
 
 export function HojaExperience() {
   const journeyRef = useRef<HTMLDivElement | null>(null);
@@ -412,261 +371,270 @@ export function HojaExperience() {
     return measured;
   }, []);
 
-  const applyProgress = useCallback((rawP: number) => {
-    progressRef.current = rawP;
-    const layout = layoutRef.current;
-    if (!layout) return;
+  const applyChapterPalette = useCallback((id: ChapterId) => {
+    const root = document.documentElement;
+    const world = CHAPTER_WORLD[id];
+    const light = root.dataset.theme === "light";
+    root.style.setProperty("--bg", light ? world.lightBg : world.bg);
+    root.style.setProperty("--desk-glow", light ? world.lightGlow : world.glow);
+  }, []);
 
-    const s = evaluateTimeline(rawP, manualWipeOffsetRef.current);
+  const applyProgress = useCallback(
+    (rawP: number) => {
+      progressRef.current = rawP;
+      const layout = layoutRef.current;
+      if (!layout) return;
 
-    if (s.chapter !== lastChapterRef.current) {
-      lastChapterRef.current = s.chapter;
-      setChapter(s.chapter);
-      const world = CHAPTER_WORLD[s.chapter];
-      document.documentElement.style.setProperty("--bg", world.bg);
-      document.documentElement.style.setProperty("--desk-glow", world.glow);
-    }
+      const s = evaluateTimeline(rawP, manualWipeOffsetRef.current);
 
-    if (s.pasteStep !== lastPasteStepRef.current) {
-      lastPasteStepRef.current = s.pasteStep;
-      setPasteStep(s.pasteStep);
-    }
+      if (s.chapter !== lastChapterRef.current) {
+        lastChapterRef.current = s.chapter;
+        setChapter(s.chapter);
+        applyChapterPalette(s.chapter);
+      }
 
-    if (railFillRef.current) {
-      railFillRef.current.style.transform = `scaleX(${s.progress})`;
-    }
+      if (s.pasteStep !== lastPasteStepRef.current) {
+        lastPasteStepRef.current = s.pasteStep;
+        setPasteStep(s.pasteStep);
+      }
 
-    // 1. Editorial headers (mutually exclusive)
-    if (ch1CopyRef.current) {
-      ch1CopyRef.current.style.opacity = String(s.ch1CopyOpacity);
-      ch1CopyRef.current.style.transform = `translate3d(0, ${-22 * (1 - s.ch1CopyOpacity)}px, 0)`;
-      ch1CopyRef.current.style.pointerEvents =
-        s.ch1CopyOpacity > 0.2 ? "auto" : "none";
-    }
-    if (ch2HeadRef.current) {
-      ch2HeadRef.current.style.opacity = String(s.ch2HeadOpacity);
-      ch2HeadRef.current.style.transform = `translate3d(0, ${14 * (1 - s.ch2HeadOpacity)}px, 0)`;
-    }
-    if (ch3HeadRef.current) {
-      ch3HeadRef.current.style.opacity = String(s.ch3HeadOpacity);
-      ch3HeadRef.current.style.transform = `translate3d(0, ${14 * (1 - s.ch3HeadOpacity)}px, 0)`;
-    }
-    if (ch4HeadRef.current) {
-      ch4HeadRef.current.style.opacity = String(s.ch4HeadOpacity);
-      ch4HeadRef.current.style.transform = `translate3d(0, ${14 * (1 - s.ch4HeadOpacity)}px, 0)`;
-    }
+      if (railFillRef.current) {
+        railFillRef.current.style.transform = `scaleX(${s.progress})`;
+      }
 
-    // 2. Shared Ghostty split terminal (Ch 2 -> Ch 3 -> Ch 4 -> Ch 5 compact)
-    const termRect = lerpRect(
-      layout.termFullRect,
-      layout.termCompactRect,
-      s.watchT,
-    );
-    if (terminalRef.current) {
-      terminalRef.current.style.opacity = String(s.terminalChromeOpacity);
-      terminalRef.current.style.left = `${termRect.left}px`;
-      terminalRef.current.style.top = `${termRect.top}px`;
-      terminalRef.current.style.width = `${termRect.width}px`;
-      terminalRef.current.style.height = `${termRect.height}px`;
-    }
-    if (cropRailRef.current) {
-      cropRailRef.current.style.opacity = String(s.cropRailOpacity);
-    }
+      // 1. Editorial headers (mutually exclusive)
+      if (ch1CopyRef.current) {
+        ch1CopyRef.current.style.opacity = String(s.ch1CopyOpacity);
+        ch1CopyRef.current.style.transform = `translate3d(0, ${-22 * (1 - s.ch1CopyOpacity)}px, 0)`;
+        ch1CopyRef.current.style.pointerEvents =
+          s.ch1CopyOpacity > 0.2 ? "auto" : "none";
+      }
+      if (ch2HeadRef.current) {
+        ch2HeadRef.current.style.opacity = String(s.ch2HeadOpacity);
+        ch2HeadRef.current.style.transform = `translate3d(0, ${14 * (1 - s.ch2HeadOpacity)}px, 0)`;
+      }
+      if (ch3HeadRef.current) {
+        ch3HeadRef.current.style.opacity = String(s.ch3HeadOpacity);
+        ch3HeadRef.current.style.transform = `translate3d(0, ${14 * (1 - s.ch3HeadOpacity)}px, 0)`;
+      }
+      if (ch4HeadRef.current) {
+        ch4HeadRef.current.style.opacity = String(s.ch4HeadOpacity);
+        ch4HeadRef.current.style.transform = `translate3d(0, ${14 * (1 - s.ch4HeadOpacity)}px, 0)`;
+      }
 
-    // Right pane crossfades cleanly between Ch 2 (idle fx), Ch 3 (3-step handoff),
-    // Ch 4 (annot CLI) and Ch 5 (sample-math.md live buffer)
-    const ch3Mix = range01(s.progress, 0.36, 0.41);
-    const annotMix = range01(s.progress, 0.58, 0.64);
-    const watchMix = range01(s.progress, 0.79, 0.85);
-    if (paneCh2Ref.current) {
-      paneCh2Ref.current.style.opacity = String(
-        (1 - ch3Mix) * (1 - annotMix) * (1 - watchMix),
+      // 2. Shared Ghostty split terminal (Ch 2 -> Ch 3 -> Ch 4 -> Ch 5 compact)
+      const termRect = lerpRect(
+        layout.termFullRect,
+        layout.termCompactRect,
+        s.watchT,
       );
-    }
-    if (paneCh3Ref.current) {
-      paneCh3Ref.current.style.opacity = String(
-        ch3Mix * (1 - annotMix) * (1 - watchMix),
+      if (terminalRef.current) {
+        terminalRef.current.style.opacity = String(s.terminalChromeOpacity);
+        terminalRef.current.style.left = `${termRect.left}px`;
+        terminalRef.current.style.top = `${termRect.top}px`;
+        terminalRef.current.style.width = `${termRect.width}px`;
+        terminalRef.current.style.height = `${termRect.height}px`;
+      }
+      if (cropRailRef.current) {
+        cropRailRef.current.style.opacity = String(s.cropRailOpacity);
+      }
+
+      // Right pane crossfades cleanly between Ch 2 (idle fx), Ch 3 (3-step handoff),
+      // Ch 4 (annot CLI) and Ch 5 (sample-math.md live buffer)
+      const ch3Mix = range01(s.progress, 0.36, 0.41);
+      const annotMix = range01(s.progress, 0.58, 0.64);
+      const watchMix = range01(s.progress, 0.79, 0.85);
+      if (paneCh2Ref.current) {
+        paneCh2Ref.current.style.opacity = String(
+          (1 - ch3Mix) * (1 - annotMix) * (1 - watchMix),
+        );
+      }
+      if (paneCh3Ref.current) {
+        paneCh3Ref.current.style.opacity = String(
+          ch3Mix * (1 - annotMix) * (1 - watchMix),
+        );
+      }
+      if (paneCh4Ref.current) {
+        paneCh4Ref.current.style.opacity = String(annotMix * (1 - watchMix));
+      }
+      if (paneWatchRef.current) {
+        paneWatchRef.current.style.opacity = String(watchMix);
+      }
+      if (agentRespRef.current) {
+        agentRespRef.current.style.opacity = String(s.agentResponseOpacity);
+        agentRespRef.current.style.transform = `translate3d(0, ${10 * (1 - s.agentResponseOpacity)}px, 0)`;
+      }
+
+      // 3. THE SINGLE PERSISTENT WEBGL2 SHEET BOX (Ch 1 desk -> Ch 2/3 split pane -> Ch 4 live watch pane)
+      const rect12 = lerpRect(layout.heroRect, layout.splitPaperRect, s.dockT);
+      const liveSheetRect = lerpRect(rect12, layout.watchPaperRect, s.watchT);
+
+      if (sheetBoxRef.current) {
+        sheetBoxRef.current.style.left = `${liveSheetRect.left}px`;
+        sheetBoxRef.current.style.top = `${liveSheetRect.top}px`;
+        sheetBoxRef.current.style.width = `${liveSheetRect.width}px`;
+        sheetBoxRef.current.style.height = `${liveSheetRect.height}px`;
+        const radius = lerp(3, 0, s.dockT);
+        sheetBoxRef.current.style.borderRadius = `${radius}px`;
+        sheetBoxRef.current.style.boxShadow =
+          s.dockT < 0.85
+            ? `0 20px 48px rgba(0,0,0,${(0.56 * (1 - s.dockT)).toFixed(3)})`
+            : "none";
+        sheetBoxRef.current.style.cursor =
+          s.progress < 0.1 ? "ew-resize" : "default";
+      }
+
+      if (paperRimRef.current) {
+        paperRimRef.current.style.boxShadow =
+          s.dockT < 0.85
+            ? `inset 0 1px 0 rgba(255,255,255,${(0.22 * (1 - s.dockT)).toFixed(3)}), inset 0 0 0 1px rgba(244,244,245,${(0.14 * (1 - s.dockT)).toFixed(3)})`
+            : "none";
+      }
+
+      // Ch 1 optical wipe vernier labels
+      const vernierOpacity = s.beamOpacity * (1 - s.dockT);
+      if (vernierTopRef.current) {
+        vernierTopRef.current.style.opacity = String(vernierOpacity);
+        vernierTopRef.current.style.left = `${Math.max(12, Math.min(88, s.wipePos * 100))}%`;
+      }
+      if (vernierBottomRef.current) {
+        vernierBottomRef.current.style.opacity = String(vernierOpacity);
+        vernierBottomRef.current.style.left = `${Math.max(18, Math.min(82, s.wipePos * 100))}%`;
+      }
+
+      // 4. Exact aspect-ratio-preserving UV window for the live WebGL2 shader
+      const liveAspect = Math.max(
+        0.2,
+        liveSheetRect.width / Math.max(1, liveSheetRect.height),
       );
-    }
-    if (paneCh4Ref.current) {
-      paneCh4Ref.current.style.opacity = String(annotMix * (1 - watchMix));
-    }
-    if (paneWatchRef.current) {
-      paneWatchRef.current.style.opacity = String(watchMix);
-    }
-    if (agentRespRef.current) {
-      agentRespRef.current.style.opacity = String(s.agentResponseOpacity);
-      agentRespRef.current.style.transform = `translate3d(0, ${10 * (1 - s.agentResponseOpacity)}px, 0)`;
-    }
+      const x0 = lerp(0.0, PAPER_METRICS.cropWindow[0], s.cropT);
+      const x1 = lerp(1.0, PAPER_METRICS.cropWindow[2], s.cropT);
+      const winW = x1 - x0;
+      const winH = Math.min(1.0, (winW * PAPER_METRICS.aspect) / liveAspect);
+      const eqCenterY = 0.378;
+      const zoomedY0 = Math.max(
+        0.278,
+        Math.min(eqCenterY - winH * 0.25, 1.0 - winH),
+      );
+      const y0 = lerp(0.0, zoomedY0, s.cropT);
+      const y1 = y0 + winH;
+      const paperWindow: [number, number, number, number] = [x0, y0, x1, y1];
+      const noteWindow = computeAspectNoteWindow(
+        liveSheetRect.width,
+        liveSheetRect.height,
+      );
 
-    // 3. THE SINGLE PERSISTENT WEBGL2 SHEET BOX (Ch 1 desk -> Ch 2/3 split pane -> Ch 4 live watch pane)
-    const rect12 = lerpRect(layout.heroRect, layout.splitPaperRect, s.dockT);
-    const liveSheetRect = lerpRect(rect12, layout.watchPaperRect, s.watchT);
+      const renderer = rendererRef.current;
+      if (renderer) {
+        renderer.state.wipePos = s.wipePos;
+        renderer.state.beamOpacity = s.beamOpacity;
+        renderer.state.paperWindow = paperWindow;
+        renderer.state.noteWindow = noteWindow;
+        renderer.state.dimOutside = s.dimOutside;
+        renderer.state.compileT = s.compileT;
+        renderer.render();
+      }
 
-    if (sheetBoxRef.current) {
-      sheetBoxRef.current.style.left = `${liveSheetRect.left}px`;
-      sheetBoxRef.current.style.top = `${liveSheetRect.top}px`;
-      sheetBoxRef.current.style.width = `${liveSheetRect.width}px`;
-      sheetBoxRef.current.style.height = `${liveSheetRect.height}px`;
-      const radius = lerp(3, 0, s.dockT);
-      sheetBoxRef.current.style.borderRadius = `${radius}px`;
-      sheetBoxRef.current.style.boxShadow =
-        s.dockT < 0.85
-          ? `0 20px 48px rgba(0,0,0,${(0.56 * (1 - s.dockT)).toFixed(3)})`
-          : "none";
-      sheetBoxRef.current.style.cursor =
-        s.progress < 0.1 ? "ew-resize" : "default";
-    }
+      // 5. Ch 4 bidirectional annotation marks, pixel-aligned on the live paper UV
+      const annotFade = 1 - easeOutCubic(range01(s.progress, 0.74, 0.8));
+      const annotAlpha = clamp01(s.annotT * annotFade);
+      const humanSweep = easeOutCubic(range01(s.annotT, 0.0, 0.55));
+      const agentSweep = easeOutCubic(range01(s.annotT, 0.32, 1.0));
+      const badgeT = clamp01(range01(s.annotT, 0.42, 0.82));
+      const winX = Math.max(0.001, x1 - x0);
+      const winY = Math.max(0.001, y1 - y0);
 
-    if (paperRimRef.current) {
-      paperRimRef.current.style.boxShadow =
-        s.dockT < 0.85
-          ? `inset 0 1px 0 rgba(255,255,255,${(0.22 * (1 - s.dockT)).toFixed(3)}), inset 0 0 0 1px rgba(244,244,245,${(0.14 * (1 - s.dockT)).toFixed(3)})`
-          : "none";
-    }
+      if (annotLayerRef.current) {
+        annotLayerRef.current.style.opacity = String(annotAlpha);
+      }
+      if (annotHumanRef.current) {
+        annotHumanRef.current.style.left = `${((ANNOT_HUMAN_RECT.x - x0) / winX) * 100}%`;
+        annotHumanRef.current.style.top = `${((ANNOT_HUMAN_RECT.y - y0) / winY) * 100}%`;
+        annotHumanRef.current.style.width = `${(ANNOT_HUMAN_RECT.w / winX) * 100}%`;
+        annotHumanRef.current.style.height = `${(ANNOT_HUMAN_RECT.h / winY) * 100}%`;
+      }
+      if (annotHumanFillRef.current) {
+        annotHumanFillRef.current.style.transform = `scaleX(${lerp(0.06, 1, humanSweep)})`;
+      }
+      if (annotAgentRef.current) {
+        annotAgentRef.current.style.left = `${((ANNOT_AGENT_RECT.x - x0) / winX) * 100}%`;
+        annotAgentRef.current.style.top = `${((ANNOT_AGENT_RECT.y - y0) / winY) * 100}%`;
+        annotAgentRef.current.style.width = `${(ANNOT_AGENT_RECT.w / winX) * 100}%`;
+        annotAgentRef.current.style.transform = `scaleX(${lerp(0.04, 1, agentSweep)})`;
+      }
+      if (annotBadgeRef.current) {
+        annotBadgeRef.current.style.left = `${((ANNOT_BADGE_ANCHOR.x - x0) / winX) * 100}%`;
+        annotBadgeRef.current.style.top = `${((ANNOT_BADGE_ANCHOR.y - y0) / winY) * 100}%`;
+        annotBadgeRef.current.style.opacity = String(annotAlpha * badgeT);
+        annotBadgeRef.current.style.transform = `translate3d(0, ${8 * (1 - badgeT)}px, 0) scale(${lerp(0.72, 1, badgeT)})`;
+      }
 
-    // Ch 1 optical wipe vernier labels
-    const vernierOpacity = s.beamOpacity * (1 - s.dockT);
-    if (vernierTopRef.current) {
-      vernierTopRef.current.style.opacity = String(vernierOpacity);
-      vernierTopRef.current.style.left = `${Math.max(12, Math.min(88, s.wipePos * 100))}%`;
-    }
-    if (vernierBottomRef.current) {
-      vernierBottomRef.current.style.opacity = String(vernierOpacity);
-      vernierBottomRef.current.style.left = `${Math.max(18, Math.min(82, s.wipePos * 100))}%`;
-    }
+      // 6. Ch 3 exact 3px pixel rubber-band selection aligned to Equation (1)
+      const [ex0, ey0, ex1, ey1] = PAPER_METRICS.eqSelectRect;
+      const rbLeftPct = (ex0 - x0) / Math.max(0.001, x1 - x0);
+      const rbTopPct = (ey0 - y0) / Math.max(0.001, y1 - y0);
+      const rbWidthPct = (ex1 - ex0) / Math.max(0.001, x1 - x0);
+      const rbHeightPct = (ey1 - ey0) / Math.max(0.001, y1 - y0);
 
-    // 4. Exact aspect-ratio-preserving UV window for the live WebGL2 shader
-    const liveAspect = Math.max(
-      0.2,
-      liveSheetRect.width / Math.max(1, liveSheetRect.height),
-    );
-    const x0 = lerp(0.0, PAPER_METRICS.cropWindow[0], s.cropT);
-    const x1 = lerp(1.0, PAPER_METRICS.cropWindow[2], s.cropT);
-    const winW = x1 - x0;
-    const winH = Math.min(1.0, (winW * PAPER_METRICS.aspect) / liveAspect);
-    const eqCenterY = 0.378;
-    const zoomedY0 = Math.max(
-      0.278,
-      Math.min(eqCenterY - winH * 0.25, 1.0 - winH),
-    );
-    const y0 = lerp(0.0, zoomedY0, s.cropT);
-    const y1 = y0 + winH;
-    const paperWindow: [number, number, number, number] = [x0, y0, x1, y1];
-    const noteWindow = computeAspectNoteWindow(
-      liveSheetRect.width,
-      liveSheetRect.height,
-    );
+      if (rubberBandRef.current) {
+        rubberBandRef.current.style.left = `${rbLeftPct * 100}%`;
+        rubberBandRef.current.style.top = `${rbTopPct * 100}%`;
+        rubberBandRef.current.style.width = `${rbWidthPct * 100}%`;
+        rubberBandRef.current.style.height = `${rbHeightPct * 100}%`;
+        rubberBandRef.current.style.opacity = String(s.dragT);
+        const sweepScale = lerp(0.15, 1.0, s.dragT);
+        rubberBandRef.current.style.transform = `scale(${sweepScale})`;
+      }
 
-    const renderer = rendererRef.current;
-    if (renderer) {
-      renderer.state.wipePos = s.wipePos;
-      renderer.state.beamOpacity = s.beamOpacity;
-      renderer.state.paperWindow = paperWindow;
-      renderer.state.noteWindow = noteWindow;
-      renderer.state.dimOutside = s.dimOutside;
-      renderer.state.compileT = s.compileT;
-      renderer.render();
-    }
+      // 7. Signature Moment #2: Flying 2x region.png card lifts off Eq (1) and crosses divider into fx
+      if (flyingCardRef.current) {
+        const startLeft = liveSheetRect.left + rbLeftPct * liveSheetRect.width;
+        const startTop = liveSheetRect.top + rbTopPct * liveSheetRect.height;
+        const startW = rbWidthPct * liveSheetRect.width;
 
-    // 5. Ch 4 bidirectional annotation marks, pixel-aligned on the live paper UV
-    const annotFade = 1 - easeOutCubic(range01(s.progress, 0.74, 0.8));
-    const annotAlpha = clamp01(s.annotT * annotFade);
-    const humanSweep = easeOutCubic(range01(s.annotT, 0.0, 0.55));
-    const agentSweep = easeOutCubic(range01(s.annotT, 0.32, 1.0));
-    const badgeT = clamp01(range01(s.annotT, 0.42, 0.82));
-    const winX = Math.max(0.001, x1 - x0);
-    const winY = Math.max(0.001, y1 - y0);
+        // Measure real drop slot if visible, fallback to pre-measured target
+        let endLeft = layout.dropSlotOffset.left;
+        let endTop = layout.dropSlotOffset.top;
+        let endW = layout.dropSlotOffset.width;
+        if (dropSlotRef.current && stickyRef.current) {
+          const sr = stickyRef.current.getBoundingClientRect();
+          const dr = dropSlotRef.current.getBoundingClientRect();
+          if (dr.width > 40) {
+            endLeft = dr.left - sr.left;
+            endTop = dr.top - sr.top;
+            endW = Math.min(dr.width, 368);
+          }
+        }
 
-    if (annotLayerRef.current) {
-      annotLayerRef.current.style.opacity = String(annotAlpha);
-    }
-    if (annotHumanRef.current) {
-      annotHumanRef.current.style.left = `${((ANNOT_HUMAN_RECT.x - x0) / winX) * 100}%`;
-      annotHumanRef.current.style.top = `${((ANNOT_HUMAN_RECT.y - y0) / winY) * 100}%`;
-      annotHumanRef.current.style.width = `${(ANNOT_HUMAN_RECT.w / winX) * 100}%`;
-      annotHumanRef.current.style.height = `${(ANNOT_HUMAN_RECT.h / winY) * 100}%`;
-    }
-    if (annotHumanFillRef.current) {
-      annotHumanFillRef.current.style.transform = `scaleX(${lerp(0.06, 1, humanSweep)})`;
-    }
-    if (annotAgentRef.current) {
-      annotAgentRef.current.style.left = `${((ANNOT_AGENT_RECT.x - x0) / winX) * 100}%`;
-      annotAgentRef.current.style.top = `${((ANNOT_AGENT_RECT.y - y0) / winY) * 100}%`;
-      annotAgentRef.current.style.width = `${(ANNOT_AGENT_RECT.w / winX) * 100}%`;
-      annotAgentRef.current.style.transform = `scaleX(${lerp(0.04, 1, agentSweep)})`;
-    }
-    if (annotBadgeRef.current) {
-      annotBadgeRef.current.style.left = `${((ANNOT_BADGE_ANCHOR.x - x0) / winX) * 100}%`;
-      annotBadgeRef.current.style.top = `${((ANNOT_BADGE_ANCHOR.y - y0) / winY) * 100}%`;
-      annotBadgeRef.current.style.opacity = String(annotAlpha * badgeT);
-      annotBadgeRef.current.style.transform = `translate3d(0, ${8 * (1 - badgeT)}px, 0) scale(${lerp(0.72, 1, badgeT)})`;
-    }
+        const arcLift =
+          Math.sin(s.handoffT * Math.PI) * (layout.isMobile ? 14 : 28);
+        const tiltDeg = Math.sin(s.handoffT * Math.PI) * -2.1;
+        const flyLeft = lerp(startLeft, endLeft, s.handoffT);
+        const flyTop = lerp(startTop, endTop, s.handoffT) - arcLift;
+        const flyW = lerp(Math.min(startW, 380), endW, s.handoffT);
+        const flyAlpha =
+          range01(s.handoffT, 0.0, 0.14) * (1 - range01(s.progress, 0.5, 0.55));
 
-    // 6. Ch 3 exact 3px pixel rubber-band selection aligned to Equation (1)
-    const [ex0, ey0, ex1, ey1] = PAPER_METRICS.eqSelectRect;
-    const rbLeftPct = (ex0 - x0) / Math.max(0.001, x1 - x0);
-    const rbTopPct = (ey0 - y0) / Math.max(0.001, y1 - y0);
-    const rbWidthPct = (ex1 - ex0) / Math.max(0.001, x1 - x0);
-    const rbHeightPct = (ey1 - ey0) / Math.max(0.001, y1 - y0);
+        flyingCardRef.current.style.left = `${flyLeft}px`;
+        flyingCardRef.current.style.top = `${flyTop}px`;
+        flyingCardRef.current.style.width = `${flyW}px`;
+        flyingCardRef.current.style.transform = `rotate(${tiltDeg.toFixed(2)}deg)`;
+        flyingCardRef.current.style.opacity = String(flyAlpha);
+      }
 
-    if (rubberBandRef.current) {
-      rubberBandRef.current.style.left = `${rbLeftPct * 100}%`;
-      rubberBandRef.current.style.top = `${rbTopPct * 100}%`;
-      rubberBandRef.current.style.width = `${rbWidthPct * 100}%`;
-      rubberBandRef.current.style.height = `${rbHeightPct * 100}%`;
-      rubberBandRef.current.style.opacity = String(s.dragT);
-      const sweepScale = lerp(0.15, 1.0, s.dragT);
-      rubberBandRef.current.style.transform = `scale(${sweepScale})`;
-    }
-
-    // 7. Signature Moment #2: Flying 2x region.png card lifts off Eq (1) and crosses divider into fx
-    if (flyingCardRef.current) {
-      const startLeft = liveSheetRect.left + rbLeftPct * liveSheetRect.width;
-      const startTop = liveSheetRect.top + rbTopPct * liveSheetRect.height;
-      const startW = rbWidthPct * liveSheetRect.width;
-
-      // Measure real drop slot if visible, fallback to pre-measured target
-      let endLeft = layout.dropSlotOffset.left;
-      let endTop = layout.dropSlotOffset.top;
-      let endW = layout.dropSlotOffset.width;
-      if (dropSlotRef.current && stickyRef.current) {
-        const sr = stickyRef.current.getBoundingClientRect();
-        const dr = dropSlotRef.current.getBoundingClientRect();
-        if (dr.width > 40) {
-          endLeft = dr.left - sr.left;
-          endTop = dr.top - sr.top;
-          endW = Math.min(dr.width, 368);
+      // 8. Ch 5 Monumental Wordmark + Copyable CLI Stack Finale
+      if (finaleRef.current) {
+        finaleRef.current.style.opacity = String(s.finaleT);
+        finaleRef.current.style.transform = `translate3d(0, ${28 * (1 - s.finaleT)}px, 0)`;
+        if (s.finaleT > 0.35) {
+          finaleRef.current.classList.add("interactive");
+        } else {
+          finaleRef.current.classList.remove("interactive");
         }
       }
-
-      const arcLift =
-        Math.sin(s.handoffT * Math.PI) * (layout.isMobile ? 14 : 28);
-      const tiltDeg = Math.sin(s.handoffT * Math.PI) * -2.1;
-      const flyLeft = lerp(startLeft, endLeft, s.handoffT);
-      const flyTop = lerp(startTop, endTop, s.handoffT) - arcLift;
-      const flyW = lerp(Math.min(startW, 380), endW, s.handoffT);
-      const flyAlpha =
-        range01(s.handoffT, 0.0, 0.14) * (1 - range01(s.progress, 0.5, 0.55));
-
-      flyingCardRef.current.style.left = `${flyLeft}px`;
-      flyingCardRef.current.style.top = `${flyTop}px`;
-      flyingCardRef.current.style.width = `${flyW}px`;
-      flyingCardRef.current.style.transform = `rotate(${tiltDeg.toFixed(2)}deg)`;
-      flyingCardRef.current.style.opacity = String(flyAlpha);
-    }
-
-    // 8. Ch 5 Monumental Wordmark + Copyable CLI Stack Finale
-    if (finaleRef.current) {
-      finaleRef.current.style.opacity = String(s.finaleT);
-      finaleRef.current.style.transform = `translate3d(0, ${28 * (1 - s.finaleT)}px, 0)`;
-      if (s.finaleT > 0.35) {
-        finaleRef.current.classList.add("interactive");
-      } else {
-        finaleRef.current.classList.remove("interactive");
-      }
-    }
-  }, []);
+    },
+    [applyChapterPalette],
+  );
 
   // Mount ONE WebGL2 dual-texture renderer + ONE Lenis/GSAP ScrollTrigger clock
   useEffect(() => {
@@ -740,8 +708,17 @@ export function HojaExperience() {
       lenis.destroy();
       renderer?.destroy();
       rendererRef.current = null;
+      document.documentElement.style.removeProperty("--bg");
+      document.documentElement.style.removeProperty("--desk-glow");
     };
   }, [applyProgress, measureLayout]);
+
+  // Theme switches repaint the chapter palette without a reload
+  useEffect(() => {
+    const onTheme = () => applyChapterPalette(lastChapterRef.current);
+    window.addEventListener(THEME_EVENT, onTheme);
+    return () => window.removeEventListener(THEME_EVENT, onTheme);
+  }, [applyChapterPalette]);
 
   const scrollToChapter = useCallback((target: ChapterId) => {
     const el = journeyRef.current;
@@ -790,8 +767,6 @@ export function HojaExperience() {
   );
 
   const world = CHAPTER_WORLD[chapter];
-  const nextChapter: ChapterId =
-    chapter >= 5 ? 1 : ((chapter + 1) as ChapterId);
 
   return (
     <div className="hoja-journey" ref={journeyRef} id="top">
@@ -811,49 +786,18 @@ export function HojaExperience() {
           </div>
         </div>
 
-        {/* Minimal Corner Chrome with real accessible buttons */}
-        <header className="chrome-top-left">
-          <button
-            type="button"
-            className="brand-btn"
-            onClick={() => scrollToChapter(1)}
-            aria-label="Scroll to top of hoja"
-          >
-            <HojaMark size={24} />
-            <span>hoja</span>
-          </button>
-        </header>
-
-        <nav className="chrome-top-right" aria-label="Chapter navigation">
-          <button
-            type="button"
-            className="chapter-nav-btn"
-            onClick={() => scrollToChapter(nextChapter)}
-            aria-label={`Chapter ${chapter} of 5. Jump to chapter ${nextChapter}`}
-          >
-            <span className="dot" aria-hidden="true" />
-            <span>0{chapter} / 05</span>
-            <span aria-hidden="true">→</span>
-          </button>
-          <button
-            type="button"
-            className="chrome-link"
-            onClick={() => scrollToChapter(5)}
-          >
-            Install
-          </button>
-          <a className="chrome-link" href="/docs">
-            Docs
-          </a>
-          <a
-            className="chrome-link"
-            href="https://github.com/crafter-station/hoja"
-            target="_blank"
-            rel="noreferrer"
-          >
-            GitHub
-          </a>
-        </nav>
+        {/* One shared header for /, /docs and /about */}
+        <SiteHeader
+          chapterSlot={
+            <button
+              type="button"
+              className="chrome-link"
+              onClick={() => scrollToChapter(5)}
+            >
+              Install
+            </button>
+          }
+        />
 
         <div className="chrome-bottom-left" aria-live="polite">
           <span>{world.telemetry}</span>
@@ -1376,7 +1320,7 @@ export function HojaExperience() {
                 );
               })}
               <span className="install-tabs-meta" aria-hidden="true">
-                v0.1.0 · MIT
+                v0.2.1 · MIT
               </span>
             </div>
 
@@ -1435,8 +1379,8 @@ export function HojaExperience() {
           </p>
 
           <nav className="finale-links" aria-label="Project links">
-            <a href="/docs">Docs</a>
-            <a href="/about">About &amp; FAQ</a>
+            <Link href="/docs">Docs</Link>
+            <Link href="/about">About &amp; FAQ</Link>
             <a
               href="https://github.com/crafter-station/hoja"
               target="_blank"
@@ -1447,7 +1391,7 @@ export function HojaExperience() {
             <a href="https://crafter.run" target="_blank" rel="noreferrer">
               Crafter Station
             </a>
-            <span>MIT License · v0.1.0</span>
+            <span>MIT License · v0.2.1</span>
           </nav>
         </section>
       </div>

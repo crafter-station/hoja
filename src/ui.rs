@@ -23,6 +23,8 @@ const LONG_HINT: &str = "Tab mode · ? help";
 const LONG_HINT_DOCS: &str = "b docs · ? help";
 const LONG_HINT_RAIL: &str = "B rail · ? help";
 const SHORT_HINT: &str = "? help";
+const SPREAD_FLAG: &str = "2up";
+const FETCH_FLAG: &str = "fetching";
 
 #[derive(Debug, Clone, Copy)]
 pub struct StatusModel<'a> {
@@ -48,6 +50,8 @@ pub struct StatusExtras {
     pub agent_hidden: bool,
     pub rail_pinned: bool,
     pub perf: Option<(u16, u16, &'static str)>,
+    pub spread: bool,
+    pub fetching: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +73,7 @@ pub struct StatusPalette {
 pub fn status_palette(theme: Theme, tool: ToolMode, color: HighlightColor) -> StatusPalette {
     let bar_bg = theme.bg.mix(theme.fg, 0.10);
     let pill_bg = match tool {
+        ToolMode::Read => bar_bg.mix(theme.fg, 0.14),
         ToolMode::Snip => bar_bg.mix(theme.fg, 0.20),
         ToolMode::Highlight | ToolMode::Note => bar_bg.mix(color.rgb(), 0.35),
     };
@@ -248,7 +253,7 @@ fn compose(
     ex: StatusExtras,
     long_hint: &str,
 ) -> Option<Vec<(u16, String, Tone)>> {
-    let pill = format!(" {} ", m.tool.badge());
+    let pill = format!(" {} ", m.tool.pill());
     let pill_len = pill.chars().count() as i32;
 
     let (center, center_len) = build_center(m, attempt.zoom, attempt.search);
@@ -364,10 +369,24 @@ fn flag_text_ex(m: &StatusModel<'_>, ex: StatusExtras) -> Option<String> {
     if ex.agent_hidden {
         parts.push("agent off".to_string());
     }
+    if ex.spread {
+        parts.push(SPREAD_FLAG.to_string());
+    }
+    if ex.fetching > 0 {
+        parts.push(fetch_flag(ex.fetching));
+    }
     if parts.is_empty() {
         None
     } else {
         Some(parts.join(CLUSTER_SEP))
+    }
+}
+
+fn fetch_flag(pending: usize) -> String {
+    if pending > 1 {
+        format!("{FETCH_FLAG} {pending}")
+    } else {
+        FETCH_FLAG.to_string()
     }
 }
 
@@ -519,8 +538,9 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("PageUp / PageDown", "previous / next page"),
             ("Home / End, g / G", "first / last page"),
             ("← / →", "pan when zoomed, else prev/next page"),
-            ("Backspace", "jump back"),
+            ("Backspace", "jump back (within or across docs)"),
             ("[ / ], H / L", "prev / next doc in stack"),
+            (";", "link hints (a-z open, A-Z background)"),
             ("b / '", "doc switcher / swap last doc"),
         ],
     ),
@@ -532,6 +552,7 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("m", "toggle auto-crop / full margins"),
             ("p / i", "toggle OKLab theme / paper"),
             ("c", "toggle continuous / single page"),
+            ("S", "toggle 2-page spread (>=160 cols)"),
             ("x / B", "close doc / toggle wide rail"),
             ("D", "toggle live FPS / perf HUD"),
         ],
@@ -540,16 +561,18 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Find & Outline",
         &[
             ("/", "full-text search"),
+            ("F", "search across all open docs"),
             ("n / N", "next / previous search match"),
             ("o", "outline modal"),
-            ("Esc", "clear search or close modal (q quits)"),
+            ("Esc", "clear search, then back to READ (q quits)"),
         ],
     ),
     (
         "Tools & Annotations",
         &[
-            ("Tab", "cycle tool SNIP / HL / NOTE"),
-            ("s / h / a", "select Snip / Highlight / Note"),
+            ("Tab", "cycle READ / SNIP / HL / NOTE"),
+            ("s / h / a", "snip / highlight / note mode (Esc -> READ)"),
+            ("READ drag", "select text line by line, copies on release"),
             ("1 2 3 4", "color: amber / mint / sky / rose"),
             ("drag", "Snip 2x PNG / HL text / Note"),
             ("click (NOTE)", "drop a point note"),
@@ -1650,6 +1673,86 @@ mod tests {
     }
 
     #[test]
+    fn help_entries_include_v030_shortcuts() {
+        let mut keys: Vec<&str> = Vec::new();
+        for (section, entries) in HELP_SECTIONS {
+            for (key, desc) in *entries {
+                assert!(
+                    !key.contains('\u{2014}'),
+                    "em dash in {section} key {key:?}"
+                );
+                assert!(
+                    !desc.contains('\u{2014}'),
+                    "em dash in {section} desc {desc:?}"
+                );
+                assert!(!desc.is_empty(), "empty desc for {section} {key:?}");
+                keys.push(*key);
+            }
+        }
+        for wanted in [";", "F", "S"] {
+            assert!(keys.contains(&wanted), "missing help entry {wanted:?}");
+        }
+        let back = HELP_SECTIONS
+            .iter()
+            .flat_map(|(_, entries)| entries.iter())
+            .find(|(key, _)| *key == "Backspace")
+            .map(|(_, desc)| *desc)
+            .expect("Backspace entry");
+        assert!(back.contains("jump back"), "{back:?}");
+        assert!(back.contains("across docs"), "{back:?}");
+
+        let theme = Theme::default();
+        for (cols, rows) in [(80u16, 24u16), (120, 40)] {
+            let metrics = TerminalMetrics {
+                cols,
+                rows,
+                width_px: u32::from(cols) * 10,
+                height_px: u32::from(rows) * 20,
+                cell_w: 10,
+                cell_h: 20,
+            };
+            for scroll in [0, help_max_scroll(metrics)] {
+                let mut out: Vec<u8> = Vec::new();
+                draw_help_overlay(&mut out, metrics, theme, scroll).unwrap();
+                let rendered = String::from_utf8_lossy(&out).to_string();
+                let last_cell = painted_max_col(&rendered);
+                assert!(
+                    last_cell < cols as usize,
+                    "help painted cell {last_cell} at {cols}x{rows}"
+                );
+                for (row_1, col_1) in csi_moves(&rendered) {
+                    assert!(col_1 <= cols as usize, "help painted column {col_1}");
+                    assert!(row_1 <= rows as usize, "help painted row {row_1}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn link_hint_prompt_renders_within_cols() {
+        let long = "a · a-z open · A-Z bg · Esc cancel · typed prefix keeps growing past the bar";
+        for label in ["link", "[link]"] {
+            for text in ["a · a-z open · A-Z bg · Esc cancel", "att", "", long] {
+                for cols in [10u16, 12, 24, 30, 40, 60, 100, 160] {
+                    let mut m = defaults("attention.pdf");
+                    m.prompt = Some((label, text));
+                    let segs = layout_status(&m, cols);
+                    assert_sane(&segs, cols);
+                    let rendered = flat(&segs);
+                    assert!(rendered.ends_with('_'), "{rendered:?}");
+                }
+            }
+        }
+
+        let mut m = defaults("attention.pdf");
+        m.prompt = Some(("link", "a · a-z open · A-Z bg · Esc cancel"));
+        let rendered = flat(&layout_status(&m, 160));
+        assert!(rendered.starts_with("[link] "), "{rendered:?}");
+        assert!(rendered.contains("a-z open"), "{rendered:?}");
+        assert!(rendered.contains("Esc cancel"), "{rendered:?}");
+    }
+
+    #[test]
     fn help_max_scroll_bounds_the_overlay() {
         let short = TerminalMetrics {
             cols: 60,
@@ -1695,6 +1798,23 @@ mod tests {
             note.bar_bg.mix(HighlightColor::Rose.rgb(), 0.35)
         );
         assert_ne!(hl.pill_bg, note.pill_bg);
+
+        let read = status_palette(theme, ToolMode::Read, HighlightColor::Amber);
+        assert_eq!(read.pill_bg, read.bar_bg.mix(theme.fg, 0.14));
+        assert_ne!(read.pill_bg, p.pill_bg, "READ should stay calmer than SNIP");
+    }
+
+    #[test]
+    fn read_pill_is_default_until_tool_changes() {
+        let mut m = defaults("attention.pdf");
+        m.tool = ToolMode::default();
+        let text = flat(&layout_status(&m, 80));
+        assert!(text.contains(" READ "), "{text:?}");
+        assert!(!text.contains(" SNIP "), "{text:?}");
+
+        m.tool = ToolMode::default().next();
+        let text = flat(&layout_status(&m, 80));
+        assert!(text.contains(" SNIP "), "{text:?}");
     }
 
     #[test]
@@ -1951,6 +2071,7 @@ mod tests {
             agent_hidden: true,
             rail_pinned: false,
             perf: Some((120, 4, "shm")),
+            ..Default::default()
         };
         let segs = layout_status_ex(&m, ex, 160);
         assert_sane(&segs, 160);
@@ -1995,6 +2116,55 @@ mod tests {
 
         for cols in [24u16, 30, 40, 60] {
             assert_sane(&layout_status_ex(&m, ex, cols), cols);
+        }
+    }
+
+    #[test]
+    fn status_ex_shows_spread_and_fetching_flags() {
+        let m = defaults("attention.pdf");
+        let plain = flat(&layout_status(&m, 160));
+        assert!(!plain.contains("2up"), "{plain:?}");
+        assert!(!plain.contains("fetching"), "{plain:?}");
+
+        let spread = StatusExtras {
+            spread: true,
+            ..Default::default()
+        };
+        let text = flat(&layout_status_ex(&m, spread, 160));
+        assert!(text.contains("2up"), "{text:?}");
+
+        let one = StatusExtras {
+            fetching: 1,
+            ..Default::default()
+        };
+        let text = flat(&layout_status_ex(&m, one, 160));
+        assert!(text.contains("fetching"), "{text:?}");
+        assert!(!text.contains("fetching 1"), "{text:?}");
+
+        let three = StatusExtras {
+            fetching: 3,
+            ..Default::default()
+        };
+        let text = flat(&layout_status_ex(&m, three, 160));
+        assert!(text.contains("fetching 3"), "{text:?}");
+
+        let both = StatusExtras {
+            spread: true,
+            fetching: 3,
+            agent_hidden: true,
+            doc_pos: Some((2, 4, true)),
+            ..Default::default()
+        };
+        let wide = flat(&layout_status_ex(&m, both, 160));
+        assert!(wide.contains("2up"), "{wide:?}");
+        assert!(wide.contains("fetching 3"), "{wide:?}");
+        assert!(wide.contains("agent off"), "{wide:?}");
+        assert!(wide.contains("2/4* attention.pdf"), "{wide:?}");
+
+        for cols in [24u16, 30, 40, 60, 100, 160] {
+            for ex in [spread, one, three, both] {
+                assert_sane(&layout_status_ex(&m, ex, cols), cols);
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 ---
 name: annotate
-description: Build high signal, color coded study guides on a PDF by writing highlights, underlines, and notes into your own agent layer, next to the human layer the reader shows. Load when asked to annotate a paper, mark key contributions, extract limitations, summarize with marks, or clear and revise agent annotations.
+description: Build high signal, color coded study guides on a PDF by writing highlights, underlines, and notes into your own agent layer, next to the human layer the reader shows. Load when asked to annotate a paper, mark key contributions, extract limitations, summarize with marks, export a literature note for Obsidian, or clear and revise agent annotations.
 ---
 
 # hoja annotate
@@ -94,6 +94,18 @@ hoja annot note paper.pdf 12 "revised text" --by fx
 ```
 
 `rm` and `note` only accept ids from your own layer and exit `3` for anything else. `clear --by agent` is the safe reset for a whole document and never touches `human`.
+
+## Export a literature note
+
+When the human wants the marks outside the reader, write one Markdown note instead of pasting quotes by hand:
+
+```sh
+hoja annot export paper.pdf --obsidian -o papers/attention.md   # title, key, date in YAML
+hoja annot export paper.pdf --obsidian --include-agent           # to stdout, agent layers too
+hoja annot export --active --json                               # markdown plus a summary
+```
+
+`--obsidian` adds YAML frontmatter, groups quotes and notes by page, and escapes characters that would otherwise turn into Obsidian syntax. `-o` writes a `0600` file atomically and refuses to replace an existing note unless you pass `--force`. Only the human layer is exported by default; add `--include-agent` to append agent layers under their own heading.
 
 ## Deliver the guide
 

@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,22 +18,29 @@ use crossterm::terminal::{
 use pdfium_render::prelude::PdfDocument;
 
 use crate::annotations::{self, AnnotKind, AnnotStyle, Annotation, AnnotationStore, HUMAN_LAYER};
-use crate::compile::{SourceKind, compile_markdown, compile_tex};
+use crate::cancel::CancelToken;
 use crate::ctl::{self, CtlRequest, CtlResponse, CtlServer, LiveReaderEntry};
 use crate::doc::{
-    LinkTarget, OutlineEntry, PdfEngine, RenderedPage, SearchHit, bounding_norm_rect,
-    cached_doc_title, extract_text_in_cropped_rect, link_target_at_cropped_pixel,
+    OutlineEntry, PageLink, PdfEngine, RenderedPage, SearchBudget, SearchHit, bounding_norm_rect,
+    cached_doc_title, extract_page_arxiv_mentions, extract_page_links,
+    extract_text_in_cropped_rect, hit_snippet, link_target_at_cropped_pixel,
     load_or_compute_doc_meta, load_or_compute_doc_meta_with_title, page_dimensions_pt,
-    render_page_fitted, render_region_paper_2x, search_document,
+    render_page_fitted, render_region_paper_2x, search_document, search_document_limited,
     select_text_between_cropped_pixels,
 };
+use crate::fetch_worker::{
+    FetchDone, FetchWorker, OpenExtras, OpenIntent, Resolver, SubmitOutcome,
+};
 use crate::handoff::{copy_to_clipboard, handoff_root_dir, write_handoff_bundle};
+use crate::hints::{self, HintInput};
+use crate::history::{self, BackAction, GlobalHistory, GlobalJump, HistoryEntry};
 use crate::kitty::{
     KittyPresenter, KittyTransport, PreparedTransmit, TerminalMetrics, clear_all_images,
     delete_image, prepare_transmit_rgba, probe_kitty_transport,
 };
 use crate::layout::{CropBox, DocCrops, FitMode, NormRect};
-use crate::modes::{HighlightColor, ToolMode, ViewMode};
+use crate::links::{self, LinkAction, LinkClass};
+use crate::modes::{HighlightColor, SPREAD_MIN_COLS, SpreadMode, ToolMode, ViewMode};
 use crate::opener::open_external_url;
 use crate::recolor::{InkMode, PixelRect, recolor_page_rgba};
 use crate::scroll::{
@@ -40,7 +48,7 @@ use crate::scroll::{
     composite_viewport_styled, strip_colors,
 };
 use crate::shelf::{self, StackEntry};
-use crate::source::{ResolvedSource, resolve_source};
+use crate::source::{ResolveOptions, ResolvedSource, resolve_source, resolve_source_with};
 use crate::state::{DocState, load_state, save_state, state_dir};
 use crate::term_text;
 use crate::theme::{Rgb, Theme, ThemeSource, probe_theme};
@@ -106,6 +114,32 @@ enum NoteTarget {
     },
 }
 
+#[derive(Clone)]
+struct VisibleHint {
+    label: String,
+    page: usize,
+    rect: NormRect,
+    class: LinkClass,
+    action: LinkAction,
+}
+
+#[derive(Debug, Clone)]
+struct StackHit {
+    doc: usize,
+    state_key: String,
+    title: String,
+    page: usize,
+    norm_y: f32,
+    snippet: String,
+}
+
+struct StackSearchResult {
+    hits: Vec<StackHit>,
+    truncated: bool,
+    searched: usize,
+    skipped: usize,
+}
+
 enum Mode {
     Reading,
     SearchInput {
@@ -121,6 +155,11 @@ enum Mode {
     NoteInput {
         target: NoteTarget,
         text: String,
+    },
+    LinkHints {
+        typed: String,
+        hints: Vec<VisibleHint>,
+        anchor: (u32, u64, u32, u32, u32),
     },
     Annotations {
         filter: String,
@@ -141,12 +180,28 @@ enum Mode {
     StackAnnotations {
         selected: usize,
     },
+    StackSearch {
+        query: String,
+        editing: bool,
+        rows: Vec<StackHit>,
+        selected: usize,
+        status: String,
+    },
 }
 
 struct DragState {
     page: usize,
+    doc_gen: u32,
     start_doc: (u32, u64),
     cur_doc: (u32, u64),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct TextSelection {
+    doc_gen: u32,
+    page: usize,
+    rects: Vec<NormRect>,
+    text: String,
 }
 
 struct GpuStrip {
@@ -285,6 +340,10 @@ fn compute_strip_sig(
     store: &AnnotationStore,
     agent_stores: &[(String, AnnotationStore)],
     dragging: bool,
+    link_hints_sig: u64,
+    dual_spread: bool,
+    page_view_w: u32,
+    selection_sig: u64,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -305,6 +364,10 @@ fn compute_strip_sig(
     active_hit.hash(&mut h);
     search_hits_len.hash(&mut h);
     dragging.hash(&mut h);
+    link_hints_sig.hash(&mut h);
+    dual_spread.hash(&mut h);
+    page_view_w.hash(&mut h);
+    selection_sig.hash(&mut h);
     store.items.len().hash(&mut h);
     for a in &store.items {
         (
@@ -332,6 +395,20 @@ fn compute_strip_sig(
                     .hash(&mut h);
             }
         }
+    }
+    h.finish()
+}
+
+fn link_hints_signature(mode: &Mode) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let Mode::LinkHints { typed, hints, .. } = mode else {
+        return 0;
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    typed.hash(&mut h);
+    hints.len().hash(&mut h);
+    for hint in hints {
+        hint.label.hash(&mut h);
     }
     h.finish()
 }
@@ -379,11 +456,33 @@ impl AuthorFilter {
 
 enum Pending {
     SwitchTo(usize),
-    Jump { doc: usize, page: usize, y: f32 },
+    Jump {
+        doc: usize,
+        page: usize,
+        y: f32,
+    },
+    Return {
+        doc: usize,
+        page: usize,
+        norm_y: f32,
+    },
     Swap,
     Open(String),
     CloseActive,
     Close(usize),
+}
+
+enum LinkOutcome {
+    JumpTo { page: usize, norm_y: f32 },
+    FocusSession(usize),
+    SeenElsewhere(usize),
+    Message(String),
+}
+
+enum BackStep {
+    CrossDoc(HistoryEntry),
+    Local,
+    None,
 }
 
 struct UndoEntry {
@@ -657,6 +756,67 @@ fn gap_for(metrics: TerminalMetrics, mode: ViewMode) -> u32 {
     match mode {
         ViewMode::Continuous => (metrics.cell_h / 2).max(8),
         ViewMode::Single => 0,
+    }
+}
+
+fn gap_for_session(metrics: TerminalMetrics, mode: ViewMode, seamless: bool) -> u32 {
+    if seamless { 0 } else { gap_for(metrics, mode) }
+}
+
+const SEAMLESS_CROP_LEFT: f32 = 0.055;
+const SEAMLESS_CROP_RIGHT: f32 = 0.945;
+
+fn seamless_crops(total_pages: usize) -> DocCrops {
+    DocCrops::uniform(
+        total_pages,
+        CropBox {
+            left: SEAMLESS_CROP_LEFT,
+            top: 0.0,
+            right: SEAMLESS_CROP_RIGHT,
+            bottom: 1.0,
+        },
+    )
+}
+
+fn collapse_selection_text(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Hash of the persistent text selection so cached GPU strips invalidate when it changes.
+fn text_selection_sig(selection: Option<&TextSelection>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let Some(selection) = selection else {
+        return 0;
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    selection.doc_gen.hash(&mut h);
+    selection.page.hash(&mut h);
+    selection.text.hash(&mut h);
+    for rect in &selection.rects {
+        (
+            rect.x0.to_bits(),
+            rect.y0.to_bits(),
+            rect.x1.to_bits(),
+            rect.y1.to_bits(),
+        )
+            .hash(&mut h);
+    }
+    h.finish()
+}
+
+fn effective_spread_for(spread: SpreadMode, mode: ViewMode, cols: u16) -> SpreadMode {
+    if mode == ViewMode::Continuous && cols >= SPREAD_MIN_COLS {
+        spread
+    } else {
+        SpreadMode::Single
+    }
+}
+
+fn spread_gutter_for(metrics: TerminalMetrics, spread: SpreadMode) -> u32 {
+    if spread == SpreadMode::Dual {
+        (metrics.cell_w * 2).max(16)
+    } else {
+        0
     }
 }
 
@@ -1080,6 +1240,7 @@ struct DocSession {
     ink_mode: InkMode,
     zoom: f32,
     single_page: usize,
+    spread: SpreadMode,
     doc_y: u64,
     scroll_x: u32,
     measured: Vec<Option<(u32, u32)>>,
@@ -1095,6 +1256,7 @@ struct DocSession {
     agent_stores: Vec<(String, AnnotationStore)>,
     layer_fp: Vec<(String, u64, u64)>,
     last_view: (u32, u32, u16, u16),
+    seamless: bool,
 }
 
 impl DocSession {
@@ -1109,6 +1271,7 @@ impl DocSession {
         metrics: TerminalMetrics,
     ) -> Self {
         let abs_path = source.pdf_path.clone();
+        let seamless = crate::web_article::is_seamless_pdf(&source.pdf_path);
         if looks_like_code_title(&source.display_title)
             && let Some(human_title) = cached_doc_title(&abs_path)
         {
@@ -1134,6 +1297,7 @@ impl DocSession {
             },
             zoom: 1.0,
             single_page: 0,
+            spread: SpreadMode::Single,
             doc_y: 0,
             scroll_x: 0,
             measured: Vec::new(),
@@ -1149,6 +1313,7 @@ impl DocSession {
             agent_stores: Vec::new(),
             layer_fp: Vec::new(),
             last_view: (view_w, view_h, metrics.cols, metrics.rows.saturating_sub(1)),
+            seamless,
         }
     }
 
@@ -1203,7 +1368,11 @@ impl DocSession {
         };
         self.total_pages = total_pages;
         self.dims = dims;
-        self.crops = crops;
+        self.crops = if self.seamless {
+            seamless_crops(total_pages as usize)
+        } else {
+            crops
+        };
         self.outline = outline;
         self.view_mode = saved.view_mode;
         self.fit_mode = saved.fit_mode;
@@ -1215,6 +1384,11 @@ impl DocSession {
         };
         self.zoom = saved.zoom.clamp(0.4, 3.0);
         self.single_page = saved.page_index.clamp(0, total_pages - 1) as usize;
+        self.spread = if saved.spread_dual {
+            SpreadMode::Dual
+        } else {
+            SpreadMode::Single
+        };
         self.doc_y = 0;
         self.scroll_x = 0;
         self.measured = vec![None; total_pages as usize];
@@ -1257,6 +1431,29 @@ impl DocSession {
     }
 
     fn layout(&self, view_w: u32, view_h: u32, metrics: TerminalMetrics) -> StripLayout {
+        let spread = if self.seamless {
+            SpreadMode::Single
+        } else {
+            effective_spread_for(self.spread, self.view_mode, metrics.cols)
+        };
+        let gap = gap_for_session(metrics, self.view_mode, self.seamless);
+        if spread == SpreadMode::Dual {
+            return StripLayout::build_spread(
+                &self.dims,
+                &self.crops,
+                self.crop_enabled,
+                &self.measured,
+                view_w,
+                view_h,
+                self.fit_mode,
+                self.zoom,
+                gap,
+                self.view_mode,
+                self.single_page,
+                spread,
+                spread_gutter_for(metrics, spread),
+            );
+        }
         StripLayout::build(
             &self.dims,
             &self.crops,
@@ -1266,7 +1463,7 @@ impl DocSession {
             view_h,
             self.fit_mode,
             self.zoom,
-            gap_for(metrics, self.view_mode),
+            gap,
             self.view_mode,
             self.single_page,
         )
@@ -1325,6 +1522,7 @@ impl DocSession {
             crop_enabled: self.crop_enabled,
             ink_mode: self.ink_mode,
             view_mode: self.view_mode,
+            spread_dual: self.spread == SpreadMode::Dual,
         }
     }
 
@@ -1563,6 +1761,10 @@ fn handle_ctl_request(
     next_doc_gen: &mut u32,
     toast: &mut Option<(String, Instant)>,
     note_editor_active: bool,
+    fetch_worker: &mut FetchWorker,
+    resolver: &Resolver,
+    origin: Option<GlobalJump>,
+    global_history: &mut GlobalHistory,
 ) -> CtlResponse {
     match request {
         CtlRequest::Ping => CtlResponse::ok(serde_json::json!({"pong": true})),
@@ -1584,19 +1786,67 @@ fn handle_ctl_request(
             if focus && note_editor_active {
                 return CtlResponse::err(NOTE_EDITOR_BUSY);
             }
-            let resolved = match resolve_source(&target) {
-                Ok(source) => source,
-                Err(err) => return CtlResponse::err(format!("{err:#}")),
-            };
-            let existing = sessions
-                .iter()
-                .position(|session| session.source.state_key == resolved.state_key);
-            let (index, new_session) = match existing {
-                Some(index) => (index, None),
-                None => match open_session(ctx, next_doc_gen, resolved) {
-                    Ok(session) => (sessions.len(), Some(session)),
-                    Err(err) => return CtlResponse::err(format!("{err:#}")),
-                },
+            let identity = target_identity(&target);
+            let already_open = find_session_by_identity(sessions, &identity);
+            let (index, new_session) = match already_open {
+                Some(index) => {
+                    if !sessions[index].loaded {
+                        let _ = sessions[index].ensure_loaded(
+                            ctx.engine,
+                            ctx.password.as_deref(),
+                            ctx.annot_dir,
+                            ctx.view_w,
+                            ctx.view_h,
+                            ctx.metrics,
+                        );
+                    }
+                    (index, None)
+                }
+                None if is_instant_target(&target) => {
+                    let resolved = match resolve_source(&target) {
+                        Ok(source) => source,
+                        Err(err) => return CtlResponse::err(format!("{err:#}")),
+                    };
+                    match sessions
+                        .iter()
+                        .position(|session| session.source.state_key == resolved.state_key)
+                    {
+                        Some(index) => (index, None),
+                        None => match open_session(ctx, next_doc_gen, resolved) {
+                            Ok(session) => (sessions.len(), Some(session)),
+                            Err(err) => return CtlResponse::err(format!("{err:#}")),
+                        },
+                    }
+                }
+                None => {
+                    let intent = if focus {
+                        OpenIntent::Foreground
+                    } else {
+                        OpenIntent::Background
+                    };
+                    let extras = OpenExtras {
+                        page,
+                        find,
+                        by: by.clone(),
+                    };
+                    return match fetch_worker.submit(
+                        &target,
+                        &identity,
+                        intent,
+                        origin,
+                        extras,
+                        resolver.clone(),
+                    ) {
+                        SubmitOutcome::Queued(_) | SubmitOutcome::AlreadyInFlight(_) => {
+                            CtlResponse::ok(serde_json::json!({
+                                "queued": true,
+                                "target": target,
+                                "focused": false,
+                            }))
+                        }
+                        SubmitOutcome::Busy => CtlResponse::err("fetch queue full"),
+                    };
+                }
             };
             if let Some(requested) = page {
                 let total = match &new_session {
@@ -1691,7 +1941,10 @@ fn handle_ctl_request(
             };
             match target {
                 Some(index) if sessions.len() > 1 => {
+                    let removed_key = sessions[index].source.state_key.clone();
                     close_session(ctx, sessions, active_idx, index);
+                    global_history
+                        .prune_closed(&removed_key, &links::session_identity(&removed_key));
                     CtlResponse::ok(serde_json::json!({
                         "closed": index + 1,
                         "docs": sessions.len(),
@@ -1764,6 +2017,50 @@ fn handle_ctl_request(
                 }
             }
             CtlResponse::ok(serde_json::json!({"updated": updated}))
+        }
+        CtlRequest::Search { query, limit } => {
+            let q = query.trim();
+            if q.is_empty() {
+                return CtlResponse::err("search query is empty");
+            }
+            if q.chars().count() > 200 {
+                return CtlResponse::err("search query is too long (max 200 chars)");
+            }
+            let max_hits = limit.unwrap_or(50).clamp(1, 200);
+            let per_doc = max_hits.min(50);
+            let res = stack_search(
+                ctx.engine,
+                ctx.password.as_deref(),
+                sessions,
+                *active_idx,
+                q,
+                max_hits,
+                per_doc,
+                Instant::now() + Duration::from_millis(1_500),
+            );
+            let hits: Vec<serde_json::Value> = res
+                .hits
+                .iter()
+                .map(|hit| {
+                    serde_json::json!({
+                        "index": hit.doc + 1,
+                        "state_key": hit.state_key,
+                        "display_title": hit.title,
+                        "page_1": hit.page + 1,
+                        "y": hit.norm_y,
+                        "snippet": hit.snippet,
+                    })
+                })
+                .collect();
+            let mut payload = serde_json::json!({
+                "query": q,
+                "hits": hits,
+                "truncated": res.truncated,
+                "searched_docs": res.searched,
+                "skipped_docs": res.skipped,
+            });
+            trim_search_json(&mut payload, 60_000);
+            CtlResponse::ok(payload)
         }
     }
 }
@@ -1911,6 +2208,562 @@ fn close_session(
     }
 }
 
+const LINK_CACHE_MAX: usize = 64;
+
+fn cached_page_links<'a>(
+    cache: &'a mut HashMap<(u32, usize), Vec<PageLink>>,
+    doc_gen: u32,
+    doc: &PdfDocument<'_>,
+    page: usize,
+) -> &'a [PageLink] {
+    if cache.len() >= LINK_CACHE_MAX && !cache.contains_key(&(doc_gen, page)) {
+        cache.clear();
+    }
+    cache.entry((doc_gen, page)).or_insert_with(|| {
+        let mut links = extract_page_links(doc, page as i32);
+        let mentions = extract_page_arxiv_mentions(doc, page as i32, &links);
+        links.extend(mentions);
+        links
+    })
+}
+
+fn link_rect_in_crop(
+    rect: NormRect,
+    crop: CropBox,
+    slot_w: u32,
+    slot_h: u32,
+) -> Option<(i64, i64, i64, i64)> {
+    if rect.x1 <= crop.left
+        || rect.x0 >= crop.right
+        || rect.y1 <= crop.top
+        || rect.y0 >= crop.bottom
+    {
+        return None;
+    }
+    let (x0, y0, x1, y1) = rect.to_cropped_px(crop, slot_w, slot_h);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some((x0, y0, x1, y1))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn link_at_cropped_pixel(
+    cache: &mut HashMap<(u32, usize), Vec<PageLink>>,
+    doc_gen: u32,
+    doc: &PdfDocument<'_>,
+    page: usize,
+    crop: CropBox,
+    slot_w: u32,
+    slot_h: u32,
+    px: u32,
+    py: u32,
+) -> Option<(LinkClass, LinkAction)> {
+    let px = px as i64;
+    let py = py as i64;
+    for link in cached_page_links(cache, doc_gen, doc, page) {
+        let Some((x0, y0, x1, y1)) = link_rect_in_crop(link.rect, crop, slot_w, slot_h) else {
+            continue;
+        };
+        if px < x0 || px >= x1 || py < y0 || py >= y1 {
+            continue;
+        }
+        if let Some(classified) = links::classify(&link.target, link.dest_y) {
+            return Some(classified);
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn visible_link_hints(
+    layout: &StripLayout,
+    doc: &PdfDocument<'_>,
+    doc_gen: u32,
+    cache: &mut HashMap<(u32, usize), Vec<PageLink>>,
+    crop_for: &dyn Fn(usize) -> CropBox,
+    doc_y: u64,
+    scroll_x: u32,
+    view_w: u32,
+    view_h: u32,
+) -> Vec<VisibleHint> {
+    let mut found: Vec<(i64, i64, VisibleHint)> = Vec::new();
+    let y_off = layout.y_offset(view_h) as i64;
+    for slot_idx in layout.visible(doc_y, view_h) {
+        let Some(slot) = layout.slots.get(slot_idx).copied() else {
+            continue;
+        };
+        let crop = crop_for(slot.page);
+        let slot_x = layout.strip_x(slot_idx) as i64 - scroll_x as i64;
+        let slot_y = slot.y as i64 - doc_y as i64 + y_off;
+        for link in cached_page_links(cache, doc_gen, doc, slot.page) {
+            let Some((class, action)) = links::classify(&link.target, link.dest_y) else {
+                continue;
+            };
+            let Some((x0, y0, x1, y1)) = link_rect_in_crop(link.rect, crop, slot.w, slot.h) else {
+                continue;
+            };
+            let left = (slot_x + x0).max(0);
+            let top = (slot_y + y0).max(0);
+            let right = (slot_x + x1).min(view_w as i64);
+            let bottom = (slot_y + y1).min(view_h as i64);
+            if right <= left || bottom <= top {
+                continue;
+            }
+            found.push((
+                top,
+                left,
+                VisibleHint {
+                    label: String::new(),
+                    page: slot.page,
+                    rect: link.rect,
+                    class,
+                    action,
+                },
+            ));
+        }
+    }
+    found.sort_by_key(|(screen_y, screen_x, _)| (*screen_y, *screen_x));
+    found.truncate(hints::MAX_HINTS);
+    let labels = hints::hint_labels(found.len());
+    found
+        .into_iter()
+        .zip(labels)
+        .map(|((_, _, mut hint), label)| {
+            hint.label = label;
+            hint
+        })
+        .collect()
+}
+
+fn crop_frac_to_full_norm_y(frac: f32, crop: &CropBox) -> f32 {
+    (crop.top + frac.clamp(0.0, 1.0) * crop.height_frac()).clamp(0.0, 1.0)
+}
+
+fn full_norm_y_to_crop_frac(norm_y: f32, crop: &CropBox) -> f32 {
+    let height = crop.height_frac();
+    if height <= 0.0 {
+        return 0.0;
+    }
+    ((norm_y - crop.top) / height).clamp(0.0, 1.0)
+}
+
+fn current_origin(state_key: &str, layout: &StripLayout, doc_y: u64, crop: CropBox) -> GlobalJump {
+    let anchor = layout.top_anchor(doc_y);
+    GlobalJump {
+        state_key: state_key.to_string(),
+        page: anchor.page,
+        norm_y: crop_frac_to_full_norm_y(anchor.frac, &crop),
+    }
+}
+
+fn session_origin(
+    session: &DocSession,
+    view_w: u32,
+    view_h: u32,
+    metrics: TerminalMetrics,
+) -> GlobalJump {
+    let layout = session.layout(view_w, view_h, metrics);
+    let anchor = layout.top_anchor(session.doc_y);
+    current_origin(
+        &session.source.state_key,
+        &layout,
+        session.doc_y,
+        session.crop_for(anchor.page),
+    )
+}
+
+fn set_session_anchor(
+    session: &mut DocSession,
+    page: usize,
+    norm_y: f32,
+    view_w: u32,
+    view_h: u32,
+    metrics: TerminalMetrics,
+) {
+    if session.total_pages <= 0 {
+        return;
+    }
+    let page = page.min(session.total_pages.saturating_sub(1) as usize);
+    if session.view_mode == ViewMode::Single {
+        session.single_page = page;
+    }
+    let layout = session.layout(view_w, view_h, metrics);
+    let crop = session.crop_for(page);
+    let frac = full_norm_y_to_crop_frac(norm_y, &crop).min(0.9999);
+    session.doc_y = layout
+        .doc_y_for_top(ScrollAnchor { page, frac })
+        .min(layout.max_scroll_y(view_h));
+    session.scroll_x = 0;
+}
+
+fn target_identity(target: &str) -> String {
+    links::predicted_identity(target).unwrap_or_else(|| canonical_doc_identity(target))
+}
+
+fn find_session_by_identity(sessions: &[DocSession], identity: &str) -> Option<usize> {
+    sessions.iter().position(|session| {
+        links::session_identity(&session.source.state_key) == identity
+            || session.source.state_key == identity
+    })
+}
+
+fn cached_pdf_ready(path: &Path) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 1024];
+    let read = file.read(&mut head).unwrap_or(0);
+    crate::source::check_pdf_magic(&head[..read]).is_ok()
+}
+
+fn is_instant_target(target: &str) -> bool {
+    let path = Path::new(target.trim());
+    if path.is_file() {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext.eq_ignore_ascii_case("pdf") {
+            return true;
+        }
+    }
+    if let Some(id) = crate::source::extract_arxiv_id(target) {
+        return crate::source::arxiv_cache_dir()
+            .map(|dir| cached_pdf_ready(&dir.join(format!("{id}.pdf"))))
+            .unwrap_or(false);
+    }
+    if crate::source::is_remote_url(target) {
+        return crate::source::url_cache_dir()
+            .map(|dir| dir.join(format!("{}.pdf", crate::source::url_cache_key(target))))
+            .map(|dest| cached_pdf_ready(&dest))
+            .unwrap_or(false);
+    }
+    false
+}
+
+fn back_step(identity: &str, local_depth: usize, global: &mut GlobalHistory) -> BackStep {
+    let action = history::decide_back(identity, local_depth, global.last());
+    match action {
+        BackAction::CrossDoc => match global.pop() {
+            Some(entry) => BackStep::CrossDoc(entry),
+            None => BackStep::None,
+        },
+        BackAction::Local => BackStep::Local,
+        BackAction::None => BackStep::None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stack_search(
+    engine: &PdfEngine,
+    password: Option<&str>,
+    sessions: &[DocSession],
+    active_idx: usize,
+    query: &str,
+    total_limit: usize,
+    per_doc_limit: usize,
+    deadline: Instant,
+) -> StackSearchResult {
+    let mut result = StackSearchResult {
+        hits: Vec::new(),
+        truncated: false,
+        searched: 0,
+        skipped: 0,
+    };
+    let trimmed = query.trim();
+    if sessions.is_empty() || trimmed.is_empty() || total_limit == 0 {
+        return result;
+    }
+
+    let mut order: Vec<usize> = Vec::with_capacity(sessions.len());
+    if active_idx < sessions.len() {
+        order.push(active_idx);
+    }
+    order.extend((0..sessions.len()).filter(|&index| index != active_idx));
+
+    let mut cursor = 0usize;
+    while cursor < order.len() {
+        if Instant::now() >= deadline || result.hits.len() >= total_limit {
+            result.truncated = true;
+            result.skipped += order.len() - cursor;
+            break;
+        }
+        let index = order[cursor];
+        let session = &sessions[index];
+        match engine.open(&session.abs_path, password) {
+            Ok(pdf) => {
+                let remaining = total_limit
+                    .saturating_sub(result.hits.len())
+                    .min(per_doc_limit);
+                let budget = SearchBudget {
+                    max_hits: remaining,
+                    deadline,
+                };
+                let (hits, doc_truncated) = search_document_limited(&pdf, trimmed, &budget);
+                for hit in &hits {
+                    if Instant::now() >= deadline {
+                        result.truncated = true;
+                        break;
+                    }
+                    result.hits.push(StackHit {
+                        doc: index,
+                        state_key: session.source.state_key.clone(),
+                        title: session.title(),
+                        page: hit.page_index.max(0) as usize,
+                        norm_y: hit.norm_y0.clamp(0.0, 1.0),
+                        snippet: hit_snippet(&pdf, hit, 160),
+                    });
+                }
+                result.searched += 1;
+                if doc_truncated {
+                    result.truncated = true;
+                }
+            }
+            Err(_) => {
+                result.skipped += 1;
+            }
+        }
+        cursor += 1;
+    }
+
+    result
+}
+
+fn trim_search_json(v: &mut serde_json::Value, max_bytes: usize) -> bool {
+    let mut trimmed = false;
+    loop {
+        let len = serde_json::to_vec(v).map(|bytes| bytes.len()).unwrap_or(0);
+        if len <= max_bytes {
+            break;
+        }
+        let popped = match v.get_mut("hits").and_then(|hits| hits.as_array_mut()) {
+            Some(hits) => hits.pop().is_some(),
+            None => false,
+        };
+        if !popped {
+            break;
+        }
+        trimmed = true;
+        if let Some(object) = v.as_object_mut() {
+            object.insert("truncated".to_string(), serde_json::Value::Bool(true));
+        }
+    }
+    trimmed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_link_action(
+    action: LinkAction,
+    background: bool,
+    sessions: &[DocSession],
+    active_idx: usize,
+    origin: GlobalJump,
+    global: &mut GlobalHistory,
+    worker: &mut FetchWorker,
+    resolver: &Resolver,
+) -> LinkOutcome {
+    match action {
+        LinkAction::Jump { page, norm_y } => LinkOutcome::JumpTo { page, norm_y },
+        LinkAction::Copy { text } => {
+            let shown = term_text::sanitize(&text, 60);
+            match copy_to_clipboard(&mut io::stdout(), &text) {
+                Ok(()) => LinkOutcome::Message(format!("copied {shown}")),
+                Err(err) => LinkOutcome::Message(format!("failed to copy: {err}")),
+            }
+        }
+        LinkAction::External { url } => {
+            let shown = crate::source::redact_url(&url);
+            if background {
+                return match copy_to_clipboard(&mut io::stdout(), &url) {
+                    Ok(()) => LinkOutcome::Message("copied url".to_string()),
+                    Err(err) => LinkOutcome::Message(format!("failed to copy url: {err}")),
+                };
+            }
+            match open_external_url(&url) {
+                Ok(()) => LinkOutcome::Message(format!("opened {shown}")),
+                Err(_) => match copy_to_clipboard(&mut io::stdout(), &url) {
+                    Ok(()) => LinkOutcome::Message(format!("copied {shown}")),
+                    Err(err) => LinkOutcome::Message(format!("failed to open link: {err}")),
+                },
+            }
+        }
+        LinkAction::OpenInHoja { target, identity } => {
+            if let Some(found) = find_session_by_identity(sessions, &identity) {
+                if found == active_idx {
+                    return LinkOutcome::Message("already viewing this document".to_string());
+                }
+                if background {
+                    return LinkOutcome::SeenElsewhere(found);
+                }
+                global.push(HistoryEntry {
+                    from: origin,
+                    to_identity: identity,
+                    to_local_depth: sessions[found].jump_stack.len(),
+                });
+                return LinkOutcome::FocusSession(found);
+            }
+            let intent = if background {
+                OpenIntent::Background
+            } else {
+                OpenIntent::Foreground
+            };
+            let shown = crate::source::redact_url(&target);
+            match worker.submit(
+                &target,
+                &identity,
+                intent,
+                Some(origin),
+                OpenExtras::default(),
+                resolver.clone(),
+            ) {
+                SubmitOutcome::Queued(_) => LinkOutcome::Message(format!("fetching {shown}...")),
+                SubmitOutcome::AlreadyInFlight(_) => {
+                    LinkOutcome::Message(format!("already fetching {shown}"))
+                }
+                SubmitOutcome::Busy => LinkOutcome::Message("fetch queue full (4 max)".to_string()),
+            }
+        }
+    }
+}
+
+fn apply_open_extras(ctx: &CtlCtx<'_>, session: &mut DocSession, extras: &OpenExtras) {
+    if !session.loaded {
+        return;
+    }
+    if let Some(page) = extras.page
+        && page >= 1
+        && page <= session.total_pages
+    {
+        set_session_anchor(
+            session,
+            (page - 1) as usize,
+            0.0,
+            ctx.view_w,
+            ctx.view_h,
+            ctx.metrics,
+        );
+    }
+    if let Some(phrase) = extras
+        .find
+        .as_deref()
+        .map(str::trim)
+        .filter(|phrase| !phrase.is_empty())
+    {
+        run_find(ctx, session, phrase);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_fetch_done(
+    ctx: &CtlCtx<'_>,
+    done: FetchDone,
+    sessions: &mut Vec<DocSession>,
+    active_idx: &mut usize,
+    next_doc_gen: &mut u32,
+    global: &mut GlobalHistory,
+    prev_idx: &mut Option<usize>,
+    toast: &mut Option<(String, Instant)>,
+    note_editor_active: bool,
+    reading_mode: bool,
+    drag_active: bool,
+) -> bool {
+    let FetchDone {
+        target,
+        intent,
+        origin,
+        extras,
+        result,
+        ..
+    } = done;
+    let resolved = match result {
+        Ok(resolved) => resolved,
+        Err(err_msg) => {
+            let origin_matches = match origin.as_ref() {
+                Some(origin) => origin.state_key == sessions[*active_idx].source.state_key,
+                None => true,
+            };
+            if intent == OpenIntent::Foreground
+                && reading_mode
+                && !drag_active
+                && origin_matches
+                && links::is_article_url(&target)
+                && !links::is_document_url(&target)
+            {
+                let msg = match open_external_url(&target) {
+                    Ok(()) => "article fetch failed · opened in browser".to_string(),
+                    Err(_) => match copy_to_clipboard(&mut io::stdout(), &target) {
+                        Ok(()) => "article fetch failed · copied url".to_string(),
+                        Err(err) => format!("article fetch failed: {err}"),
+                    },
+                };
+                *toast = Some((msg, Instant::now() + Duration::from_secs(4)));
+            } else {
+                *toast = Some((
+                    format!("open failed: {}", term_text::sanitize(&err_msg, 120)),
+                    Instant::now() + Duration::from_secs(4),
+                ));
+            }
+            return false;
+        }
+    };
+
+    let resolved_identity = links::session_identity(&resolved.state_key);
+    let target_idx = match find_session_by_identity(sessions, &resolved_identity) {
+        Some(index) => Some(index),
+        None => match add_session(ctx, sessions, next_doc_gen, resolved) {
+            Ok(index) => Some(index),
+            Err(err) => {
+                *toast = Some((
+                    format!("open failed: {err:#}"),
+                    Instant::now() + Duration::from_secs(4),
+                ));
+                None
+            }
+        },
+    };
+    let Some(index) = target_idx else {
+        return false;
+    };
+
+    let focus = intent == OpenIntent::Foreground
+        && !note_editor_active
+        && reading_mode
+        && !drag_active
+        && (origin.is_none()
+            || origin
+                .as_ref()
+                .is_some_and(|o| o.state_key == sessions[*active_idx].source.state_key));
+    if focus {
+        if let Some(origin) = origin
+            && index != *active_idx
+        {
+            global.push(HistoryEntry {
+                from: origin,
+                to_identity: resolved_identity,
+                to_local_depth: sessions[index].jump_stack.len(),
+            });
+        }
+        if index != *active_idx {
+            *prev_idx = Some(*active_idx);
+            *active_idx = index;
+        }
+        sessions[*active_idx].unseen_by = None;
+        apply_open_extras(ctx, &mut sessions[*active_idx], &extras);
+        *toast = Some((
+            format!("opened {}", sessions[*active_idx].title()),
+            Instant::now() + Duration::from_secs(2),
+        ));
+        true
+    } else {
+        sessions[index].unseen_by = Some(extras.by.clone().unwrap_or_else(|| "link".to_string()));
+        apply_open_extras(ctx, &mut sessions[index], &extras);
+        let title = term_text::sanitize(&sessions[index].title(), 60);
+        *toast = Some((
+            format!("+ {title} · b to open"),
+            Instant::now() + Duration::from_secs(3),
+        ));
+        false
+    }
+}
+
 struct CtlCtx<'a> {
     engine: &'a PdfEngine,
     password: &'a Option<String>,
@@ -1935,11 +2788,11 @@ pub fn run_reader(
     let engine = PdfEngine::load()?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let repo_root = shelf::detect_repo_root(&cwd);
-    let shelf_dir = shelf::stacks_dir().unwrap_or_else(|_| repo_root.clone());
+    let shelf_dir = shelf::stacks_dir()?;
     let stack_key = shelf::stack_key_for_dir(&cwd);
     let stack_name = shelf::stack_name_for_dir(&cwd);
     let stack = shelf::load_stack(&shelf_dir, &stack_key);
-    let annot_dir = annotations::annotations_dir().ok();
+    let annot_dir = Some(annotations::annotations_dir()?);
     let boot = TerminalMetrics::query();
     let boot_canvas_rows = boot.rows.saturating_sub(1).max(1);
     let boot_view_w = (boot.cols as u32 * boot.cell_w).max(1);
@@ -2005,7 +2858,8 @@ pub fn run_reader(
     let mut smooth_last_tick = Instant::now();
     let mut next_anim_at = Instant::now();
     let mut mode = Mode::Reading;
-    let mut tool = ToolMode::Snip;
+    let mut tool = ToolMode::Read;
+    let mut last_text_sel: Option<TextSelection> = None;
     let mut color = HighlightColor::Amber;
     let mut cache = PageCache::new(8, 192 * 1024 * 1024);
     let mut gpu_strip: Option<GpuStrip> = None;
@@ -2033,6 +2887,16 @@ pub fn run_reader(
     let mut should_quit = false;
     let mut last_watch_poll = Instant::now();
     let mut last_annot_poll = Instant::now();
+
+    let fetch_resolver: Resolver = std::sync::Arc::new(|target: &str, cancel: &CancelToken| {
+        resolve_source_with(target, &ResolveOptions::tui(cancel))
+    });
+    let mut fetch_worker = FetchWorker::new();
+    let mut global_history = GlobalHistory::default();
+    let mut link_cache: HashMap<(u32, usize), Vec<PageLink>> = HashMap::new();
+    let mut link_cache_gen: u32 = 0;
+    let mut burst_gate = crate::burst::BurstGate::default();
+    let mut last_stack_query = String::new();
 
     let run_dir = ctl::run_dir().ok();
     let mut server: Option<CtlServer> = None;
@@ -2071,6 +2935,10 @@ pub fn run_reader(
         let half_y = (view_h_px as u64 / 2).max(key_step);
         let step_x = (metrics.cell_w * 8).max(32);
 
+        if burst_gate.take_settled(Instant::now()) {
+            need_draw = true;
+        }
+
         if active_idx >= sessions.len() {
             active_idx = sessions.len() - 1;
         }
@@ -2092,6 +2960,12 @@ pub fn run_reader(
                 let Some((request, reply)) = ctl_server.poll_one() else {
                     break;
                 };
+                let ctl_origin = Some(session_origin(
+                    &sessions[active_idx],
+                    view_w_px,
+                    view_h_px,
+                    metrics,
+                ));
                 let response = handle_ctl_request(
                     &ctx,
                     request,
@@ -2100,6 +2974,10 @@ pub fn run_reader(
                     &mut next_doc_gen,
                     &mut toast,
                     matches!(mode, Mode::NoteInput { .. }),
+                    &mut fetch_worker,
+                    &fetch_resolver,
+                    ctl_origin,
+                    &mut global_history,
                 );
                 let _ = reply.send(&response);
                 need_draw = true;
@@ -2114,6 +2992,38 @@ pub fn run_reader(
             }
             rail_selected_doc = rail_selected_doc.min(sessions.len() - 1);
         }
+
+        while let Some(done) = fetch_worker.poll() {
+            if apply_fetch_done(
+                &ctx,
+                done,
+                &mut sessions,
+                &mut active_idx,
+                &mut next_doc_gen,
+                &mut global_history,
+                &mut prev_idx,
+                &mut toast,
+                matches!(mode, Mode::NoteInput { .. }),
+                matches!(mode, Mode::Reading),
+                drag.is_some(),
+            ) {
+                rail_selected_doc = active_idx;
+                need_clear = true;
+            }
+            need_draw = true;
+            if let Some(ctl_server) = server.as_ref() {
+                let _ = ctl_server.update_index(|entry| {
+                    entry.active_title = sessions[active_idx].title();
+                    entry.doc_count = sessions.len();
+                });
+            }
+            persist_stack(&shelf_dir, &stack_key, &stack_name, &sessions, active_idx);
+            let _ = shelf::record_recent(&shelf_dir, stack_entry_for(&sessions[active_idx]));
+        }
+        if active_idx >= sessions.len() {
+            active_idx = sessions.len() - 1;
+        }
+        rail_selected_doc = rail_selected_doc.min(sessions.len() - 1);
 
         let want_key = sessions[active_idx].source.state_key.clone();
         let want_gen = sessions[active_idx].doc_gen;
@@ -2172,6 +3082,7 @@ pub fn run_reader(
         let mut ink_mode: InkMode;
         let mut zoom: f32;
         let mut single_page: usize;
+        let mut spread: SpreadMode;
         let mut doc_y: u64;
         let mut scroll_x: u32;
         let mut measured: Vec<Option<(u32, u32)>>;
@@ -2185,6 +3096,7 @@ pub fn run_reader(
         let mut last_view: (u32, u32, u16, u16);
         let annot_key: String;
         let mut layer_fp: Vec<(String, u64, u64)>;
+        let seamless: bool;
         {
             let session = &mut sessions[active_idx];
             total_pages = session.total_pages;
@@ -2202,6 +3114,7 @@ pub fn run_reader(
             ink_mode = session.ink_mode;
             zoom = (session.zoom * 1000.0).round() / 1000.0;
             single_page = session.single_page;
+            spread = session.spread;
             doc_y = session.doc_y;
             scroll_x = session.scroll_x;
             measured = std::mem::take(&mut session.measured);
@@ -2215,6 +3128,20 @@ pub fn run_reader(
             last_view = session.last_view;
             annot_key = session.source.state_key.clone();
             layer_fp = std::mem::take(&mut session.layer_fp);
+            seamless = session.seamless;
+        }
+        if link_cache_gen != doc_gen {
+            link_cache.clear();
+            link_cache_gen = doc_gen;
+        }
+        if drag.as_ref().is_some_and(|state| state.doc_gen != doc_gen) {
+            drag = None;
+        }
+        if last_text_sel
+            .as_ref()
+            .is_some_and(|sel| sel.doc_gen != doc_gen)
+        {
+            last_text_sel = None;
         }
         macro_rules! adopt_commit {
             ($doc_key:expr, $layer:expr, $committed:expr) => {{
@@ -2240,23 +3167,83 @@ pub fn run_reader(
                 );
             }};
         }
-        let mut layout = StripLayout::build(
-            &dims,
-            &crops,
-            crop_enabled,
-            &measured,
-            view_w_px,
-            view_h_px,
-            fit_mode,
-            zoom,
-            gap_for(metrics, view_mode),
-            view_mode,
-            single_page,
-        );
-
+        macro_rules! save_highlight {
+            ($page:expr, $union:expr, $rects:expr, $quote:expr) => {{
+                if store.read_only {
+                    toast = Some((
+                        "annotations are read-only".to_string(),
+                        Instant::now() + Duration::from_secs(3),
+                    ));
+                } else {
+                    let page_i = $page as i32;
+                    let union: NormRect = $union;
+                    let rects: Vec<NormRect> = $rects;
+                    let quote: String = $quote;
+                    match annot_dir.as_deref() {
+                        Some(dir) => match annotations::transact_layer(
+                            dir,
+                            &annot_key,
+                            HUMAN_LAYER,
+                            |disk| {
+                                if rects.is_empty() {
+                                    disk.add(
+                                        page_i,
+                                        AnnotKind::Highlight,
+                                        color,
+                                        union,
+                                        &quote,
+                                        "",
+                                        now_ms(),
+                                    );
+                                } else {
+                                    disk.add_with_rects(
+                                        page_i,
+                                        AnnotKind::Highlight,
+                                        color,
+                                        union,
+                                        rects.clone(),
+                                        &quote,
+                                        "",
+                                        now_ms(),
+                                    );
+                                }
+                                Ok(())
+                            },
+                        ) {
+                            Ok(((), committed)) => {
+                                adopt_commit!(annot_key.clone(), HUMAN_LAYER, committed);
+                                toast = Some((
+                                    "highlight saved · click it to edit/delete · t drawer"
+                                        .to_string(),
+                                    Instant::now() + Duration::from_secs(3),
+                                ));
+                            }
+                            Err(err) => {
+                                toast = Some((
+                                    format!("save failed: {err:#}"),
+                                    Instant::now() + Duration::from_secs(4),
+                                ));
+                            }
+                        },
+                        None => {
+                            toast = Some((
+                                "annotations directory unavailable".to_string(),
+                                Instant::now() + Duration::from_secs(4),
+                            ));
+                        }
+                    }
+                }
+                need_draw = true;
+            }};
+        }
         macro_rules! rebuild_layout {
-            () => {
-                StripLayout::build(
+            () => {{
+                let spread_now = if seamless {
+                    SpreadMode::Single
+                } else {
+                    effective_spread_for(spread, view_mode, metrics.cols)
+                };
+                StripLayout::build_spread(
                     &dims,
                     &crops,
                     crop_enabled,
@@ -2265,12 +3252,16 @@ pub fn run_reader(
                     view_h_px,
                     fit_mode,
                     zoom,
-                    gap_for(metrics, view_mode),
+                    gap_for_session(metrics, view_mode, seamless),
                     view_mode,
                     single_page,
+                    spread_now,
+                    spread_gutter_for(metrics, spread_now),
                 )
-            };
+            }};
         }
+
+        let mut layout = rebuild_layout!();
 
         macro_rules! relayout_keep_center {
             ($preserve_x:expr) => {{
@@ -2356,11 +3347,7 @@ pub fn run_reader(
                 let current_mtime = file_mtime(watch_path);
                 if current_mtime.is_some() && current_mtime != last_mtime {
                     last_mtime = current_mtime;
-                    let compiled = match source.kind {
-                        SourceKind::Pdf => Ok(watch_path.to_path_buf()),
-                        SourceKind::Tex => compile_tex(watch_path),
-                        SourceKind::Markdown => compile_markdown(watch_path),
-                    };
+                    let compiled = crate::compile::recompile(source.kind, watch_path);
                     match compiled.and_then(|pdf| {
                         engine.open(&pdf, password.as_deref()).map(|doc| (pdf, doc))
                     }) {
@@ -2499,6 +3486,46 @@ pub fn run_reader(
                         .saturating_add(cropped_y)
                         .saturating_sub(view_h_px as u64 / 3)
                         .min(layout.max_scroll_y(view_h_px));
+                }
+            }};
+        }
+
+        macro_rules! run_link_action {
+            ($action:expr, $background:expr) => {{
+                let link_origin = current_origin(
+                    &source.state_key,
+                    &layout,
+                    doc_y,
+                    active_crop(layout.top_anchor(doc_y).page),
+                );
+                match dispatch_link_action(
+                    $action,
+                    $background,
+                    &sessions,
+                    active_idx,
+                    link_origin,
+                    &mut global_history,
+                    &mut fetch_worker,
+                    &fetch_resolver,
+                ) {
+                    LinkOutcome::JumpTo { page, norm_y } => jump_to_location!(page, norm_y),
+                    LinkOutcome::FocusSession(index) => {
+                        if index < sessions.len() {
+                            pending = Some(Pending::SwitchTo(index));
+                        }
+                    }
+                    LinkOutcome::SeenElsewhere(index) => {
+                        if index < sessions.len() {
+                            sessions[index].unseen_by = Some("link".to_string());
+                            toast = Some((
+                                "already in stack · b to open".to_string(),
+                                Instant::now() + Duration::from_secs(3),
+                            ));
+                        }
+                    }
+                    LinkOutcome::Message(message) => {
+                        toast = Some((message, Instant::now() + Duration::from_secs(3)));
+                    }
                 }
             }};
         }
@@ -2797,7 +3824,61 @@ pub fn run_reader(
                     need_draw = false;
                 }
             }
-            Mode::Reading | Mode::SearchInput { .. } | Mode::NoteInput { .. } => {
+            Mode::StackSearch {
+                query,
+                editing,
+                rows,
+                selected,
+                status,
+            } => {
+                if need_draw {
+                    let list: Vec<ListRow> = rows
+                        .iter()
+                        .map(|hit| ListRow {
+                            left: format!(
+                                "{} · p {}",
+                                term_text::sanitize(&hit.title, 60),
+                                hit.page + 1
+                            ),
+                            right: term_text::sanitize(&hit.snippet, 48),
+                            chip: Some((format!("{}", hit.doc + 1), HighlightColor::Sky.rgb())),
+                        })
+                        .collect();
+                    let query_shown = term_text::sanitize(query, 200);
+                    let header = if *editing {
+                        format!(" Stack search · {}  query: {query_shown}_", status)
+                    } else {
+                        format!(" Stack search · {}  query: {query_shown}", status)
+                    };
+                    let footer = if *editing {
+                        " type query · Enter search · Esc close "
+                    } else {
+                        " ↑↓ move · Enter jump · / edit query · Esc close "
+                    };
+                    let mut out = io::stdout();
+                    out.write_all(b"\x1b[?2026h")?;
+                    if let Some(old) = shown_id.take() {
+                        delete_image(&mut out, old)?;
+                    }
+                    draw_list_modal(
+                        &mut out,
+                        metrics,
+                        theme,
+                        &header,
+                        &list,
+                        *selected,
+                        "(no matches yet)",
+                        footer,
+                    )?;
+                    out.write_all(b"\x1b[?2026l")?;
+                    out.flush()?;
+                    need_draw = false;
+                }
+            }
+            Mode::Reading
+            | Mode::SearchInput { .. }
+            | Mode::NoteInput { .. }
+            | Mode::LinkHints { .. } => {
                 while let Some(maybe_ready) = strip_worker.poll_ready() {
                     if let Some(ready) = maybe_ready
                         && let Some(cur) = gpu_strip.as_ref()
@@ -2855,8 +3936,22 @@ pub fn run_reader(
                     }
                 }
                 if need_draw {
+                    if matches!(
+                        &mode,
+                        Mode::LinkHints { anchor, .. }
+                            if *anchor != (doc_gen, doc_y, scroll_x, view_w_px, view_h_px)
+                    ) {
+                        mode = Mode::Reading;
+                    }
                     let frame_t0 = Instant::now();
                     let zoom_milli = (zoom * 1000.0).round().max(1.0) as u32;
+                    let is_link_hints = matches!(mode, Mode::LinkHints { .. });
+                    let link_hints_sig = link_hints_signature(&mode);
+                    let effective_spread = if seamless {
+                        SpreadMode::Single
+                    } else {
+                        effective_spread_for(spread, view_mode, metrics.cols)
+                    };
                     let content_sig = compute_strip_sig(
                         fit_mode,
                         crop_enabled,
@@ -2874,6 +3969,10 @@ pub fn run_reader(
                         &store,
                         &agent_stores,
                         drag.is_some(),
+                        link_hints_sig,
+                        effective_spread == SpreadMode::Dual,
+                        layout.page_view_w,
+                        text_selection_sig(last_text_sel.as_ref()),
                     );
                     let strip_matches = |strip: &GpuStrip| {
                         strip.doc_gen == doc_gen
@@ -2886,6 +3985,7 @@ pub fn run_reader(
                     };
                     let gpu_hit = if !need_clear
                         && drag.is_none()
+                        && !is_link_hints
                         && let Some(strip) = gpu_strip.as_ref()
                         && shown_id == Some(strip.image_id)
                         && strip_matches(strip)
@@ -2893,6 +3993,7 @@ pub fn run_reader(
                         Some((strip.image_id, (doc_y - strip.y0) as u32, false))
                     } else if !need_clear
                         && drag.is_none()
+                        && !is_link_hints
                         && shown_id.is_some()
                         && let Some(next_strip) = next_gpu_strip.as_ref()
                         && strip_matches(next_strip)
@@ -2935,6 +4036,7 @@ pub fn run_reader(
                             delete_image(&mut out, stale_next.image_id)?;
                         }
                         let use_tall_strip = drag.is_none()
+                            && !is_link_hints
                             && view_mode == ViewMode::Continuous
                             && presenter.transport() != KittyTransport::Direct
                             && layout.total_h > view_h_px as u64;
@@ -2960,6 +4062,7 @@ pub fn run_reader(
                         };
 
                         let mut pinned: Vec<usize> = Vec::new();
+                        let mut burst_degraded = false;
                         for _pass in 0..2 {
                             let vis = layout.visible(strip_y0, strip_h);
                             let candidate_pages: Vec<usize> = vis
@@ -2978,24 +4081,42 @@ pub fn run_reader(
                                 pinned = candidate_pages;
                             }
                             let mut changed = false;
+                            let burst_render = burst_gate.render_allowed(Instant::now());
                             for &page in &pinned {
                                 let crop = active_crop(page);
                                 let key = render_key(
-                                    page, view_w_px, view_h_px, fit_mode, zoom, crop, ink_mode,
-                                    theme, doc_gen,
+                                    page,
+                                    layout.page_view_w,
+                                    view_h_px,
+                                    fit_mode,
+                                    zoom,
+                                    crop,
+                                    ink_mode,
+                                    theme,
+                                    doc_gen,
                                 );
                                 let size = if let Some(rendered) = cache.peek(&key) {
                                     Some((rendered.width, rendered.height))
-                                } else {
+                                } else if burst_render {
                                     let rendered = render_page_for_cache(
-                                        &doc, page, view_w_px, view_h_px, crop, fit_mode, zoom,
-                                        ink_mode, theme,
+                                        &doc,
+                                        page,
+                                        layout.page_view_w,
+                                        view_h_px,
+                                        crop,
+                                        fit_mode,
+                                        zoom,
+                                        ink_mode,
+                                        theme,
                                     );
                                     let size = rendered.as_ref().map(|r| (r.width, r.height));
                                     if let Some(rendered) = rendered {
                                         cache.insert(key, rendered, &pinned);
                                     }
                                     size
+                                } else {
+                                    burst_degraded = true;
+                                    None
                                 };
                                 if let Some(size) = size
                                     && measured.get(page).copied().flatten() != Some(size)
@@ -3040,7 +4161,14 @@ pub fn run_reader(
                         for &page in &pinned {
                             let crop = active_crop(page);
                             let key = render_key(
-                                page, view_w_px, view_h_px, fit_mode, zoom, crop, ink_mode, theme,
+                                page,
+                                layout.page_view_w,
+                                view_h_px,
+                                fit_mode,
+                                zoom,
+                                crop,
+                                ink_mode,
+                                theme,
                                 doc_gen,
                             );
                             cache.touch(&key);
@@ -3082,6 +4210,25 @@ pub fn run_reader(
                             );
                         }
 
+                        if let Some(sel) = last_text_sel.as_ref()
+                            && sel.doc_gen == doc_gen
+                            && pinned.contains(&sel.page)
+                        {
+                            for rect in &sel.rects {
+                                overlays.push(
+                                    Overlay {
+                                        page: sel.page,
+                                        rect: *rect,
+                                        color: HighlightColor::Sky.rgb(),
+                                        fill_pct: 26,
+                                        border_px: 0,
+                                        badge_px: 0,
+                                    }
+                                    .into(),
+                                );
+                            }
+                        }
+
                         if let Some(state) = &drag
                             && let Some(si) = layout.slot_for_page(state.page)
                         {
@@ -3105,11 +4252,12 @@ pub fn run_reader(
                                         theme.fg
                                     }
                                 }
+                                ToolMode::Read => HighlightColor::Sky.rgb(),
                                 ToolMode::Highlight | ToolMode::Note => color.rgb(),
                             };
                             let selection = match tool {
                                 ToolMode::Snip => None,
-                                ToolMode::Highlight | ToolMode::Note => {
+                                ToolMode::Read | ToolMode::Highlight | ToolMode::Note => {
                                     select_text_between_cropped_pixels(
                                         &doc,
                                         state.page as i32,
@@ -3123,8 +4271,11 @@ pub fn run_reader(
                             };
                             match selection {
                                 Some(sel) => {
-                                    let fill_pct =
-                                        if tool == ToolMode::Highlight { 32 } else { 20 };
+                                    let fill_pct = match tool {
+                                        ToolMode::Highlight => 32,
+                                        ToolMode::Read => 26,
+                                        ToolMode::Snip | ToolMode::Note => 20,
+                                    };
                                     for rect in sel.rects {
                                         overlays.push(
                                             Overlay {
@@ -3139,6 +4290,7 @@ pub fn run_reader(
                                         );
                                     }
                                 }
+                                None if tool == ToolMode::Read => {}
                                 None => {
                                     overlays.push(
                                         Overlay {
@@ -3165,11 +4317,47 @@ pub fn run_reader(
                             }
                         }
 
+                        let active_hints = match &mode {
+                            Mode::LinkHints {
+                                typed,
+                                hints,
+                                anchor,
+                            } if *anchor == (doc_gen, doc_y, scroll_x, view_w_px, view_h_px) => {
+                                Some((typed.to_ascii_lowercase(), hints))
+                            }
+                            _ => None,
+                        };
+                        if let Some((typed_lower, hints)) = &active_hints {
+                            for hint in hints.iter() {
+                                if !hint.label.starts_with(typed_lower.as_str()) {
+                                    continue;
+                                }
+                                overlays.push(
+                                    Overlay {
+                                        page: hint.page,
+                                        rect: hint.rect,
+                                        color: hint.class.rgb(),
+                                        fill_pct: 18,
+                                        border_px: 1,
+                                        badge_px: 0,
+                                    }
+                                    .into(),
+                                );
+                            }
+                        }
+
                         let colors = strip_colors(theme, ink_mode);
                         let page_px = |page: usize| -> Option<&RenderedPage> {
                             let crop = active_crop(page);
                             cache.peek(&render_key(
-                                page, view_w_px, view_h_px, fit_mode, zoom, crop, ink_mode, theme,
+                                page,
+                                layout.page_view_w,
+                                view_h_px,
+                                fit_mode,
+                                zoom,
+                                crop,
+                                ink_mode,
+                                theme,
                                 doc_gen,
                             ))
                         };
@@ -3185,6 +4373,44 @@ pub fn run_reader(
                             colors,
                             &overlays,
                         );
+
+                        if let Some((typed_lower, hints)) = &active_hints {
+                            let scale = hints::hint_scale(metrics.cell_h);
+                            let typed_len = typed_lower.len();
+                            let y_off = layout.y_offset(view_h_px) as i64;
+                            for hint in hints.iter() {
+                                if !hint.label.starts_with(typed_lower.as_str()) {
+                                    continue;
+                                }
+                                let Some(slot_idx) = layout.slot_for_page(hint.page) else {
+                                    continue;
+                                };
+                                let slot = layout.slots[slot_idx];
+                                let (rx0, ry0, _, _) =
+                                    hint.rect
+                                        .to_cropped_px(active_crop(hint.page), slot.w, slot.h);
+                                let (label_w, label_h) = hints::label_px_size(&hint.label, scale);
+                                let x = (layout.strip_x(slot_idx) as i64 - scroll_x as i64 + rx0)
+                                    .clamp(0, view_w_px.saturating_sub(label_w) as i64);
+                                let y = (slot.y as i64 - strip_y0 as i64 + ry0 + y_off
+                                    - label_h as i64)
+                                    .clamp(0, view_h_px.saturating_sub(label_h) as i64);
+                                hints::paint_hint(
+                                    &mut view_buf,
+                                    view_w_px,
+                                    strip_h,
+                                    &hints::HintPaint {
+                                        x,
+                                        y,
+                                        label: &hint.label,
+                                        fill: hint.class.rgb(),
+                                        ink: Rgb::new(0x0b, 0x0b, 0x0f),
+                                        scale,
+                                        dim_prefix: typed_len,
+                                    },
+                                );
+                            }
+                        }
 
                         if need_clear {
                             execute!(out, MoveTo(0, 0), Clear(ClearType::All))?;
@@ -3233,8 +4459,12 @@ pub fn run_reader(
                             &store,
                             &agent_stores,
                             drag.is_some(),
+                            link_hints_sig,
+                            effective_spread == SpreadMode::Dual,
+                            layout.page_view_w,
+                            text_selection_sig(last_text_sel.as_ref()),
                         );
-                        gpu_strip = if drag.is_none() {
+                        gpu_strip = if drag.is_none() && !is_link_hints && !burst_degraded {
                             Some(GpuStrip {
                                 image_id: id,
                                 y0: strip_y0,
@@ -3280,9 +4510,19 @@ pub fn run_reader(
                         ),
                         _ => ("", ""),
                     };
+                    let mut link_prompt = String::new();
                     let prompt = match &mode {
                         Mode::SearchInput { .. } | Mode::NoteInput { .. } => {
                             Some((prompt_label, prompt_text))
+                        }
+                        Mode::LinkHints { typed, .. } => {
+                            if typed.is_empty() {
+                                link_prompt.push_str("a-z open · A-Z bg · Esc cancel");
+                            } else {
+                                link_prompt.push_str(typed);
+                                link_prompt.push_str(" · a-z open · A-Z bg · Esc cancel");
+                            }
+                            Some(("link", link_prompt.as_str()))
                         }
                         _ => None,
                     };
@@ -3392,6 +4632,8 @@ pub fn run_reader(
                             agent_hidden,
                             rail_pinned,
                             perf,
+                            spread: effective_spread == SpreadMode::Dual,
+                            fetching: fetch_worker.in_flight_len(),
                         },
                         theme,
                     )?;
@@ -3405,6 +4647,7 @@ pub fn run_reader(
                 // even mid-fling (0 ms UI stall). Only PDFium rendering waits for >=100 ms idle.
                 let is_idle = !need_draw
                     && smooth_target.is_none()
+                    && burst_gate.render_allowed(Instant::now())
                     && last_input_at.elapsed() >= Duration::from_millis(100)
                     && !event::poll(Duration::ZERO)?;
                 let mut prefetched_page = false;
@@ -3426,15 +4669,29 @@ pub fn run_reader(
                             }
                             let crop = active_crop(candidate);
                             let key = render_key(
-                                candidate, view_w_px, view_h_px, fit_mode, zoom, crop, ink_mode,
-                                theme, doc_gen,
+                                candidate,
+                                layout.page_view_w,
+                                view_h_px,
+                                fit_mode,
+                                zoom,
+                                crop,
+                                ink_mode,
+                                theme,
+                                doc_gen,
                             );
                             if cache.contains(&key) {
                                 continue;
                             }
                             if let Some(rendered) = render_page_for_cache(
-                                &doc, candidate, view_w_px, view_h_px, crop, fit_mode, zoom,
-                                ink_mode, theme,
+                                &doc,
+                                candidate,
+                                layout.page_view_w,
+                                view_h_px,
+                                crop,
+                                fit_mode,
+                                zoom,
+                                ink_mode,
+                                theme,
                             ) && cache
                                 .can_insert_without_evicting(rendered.rgba.len(), &pinned_now)
                             {
@@ -3508,8 +4765,15 @@ pub fn run_reader(
                             for &page in &next_pages {
                                 let crop = active_crop(page);
                                 let key = render_key(
-                                    page, view_w_px, view_h_px, fit_mode, zoom, crop, ink_mode,
-                                    theme, doc_gen,
+                                    page,
+                                    layout.page_view_w,
+                                    view_h_px,
+                                    fit_mode,
+                                    zoom,
+                                    crop,
+                                    ink_mode,
+                                    theme,
+                                    doc_gen,
                                 );
                                 if let Some(arc) = cache.peek_arc(&key) {
                                     job_pages.push((page, arc, crop));
@@ -3526,12 +4790,26 @@ pub fn run_reader(
                                         .collect();
                                     let crop = active_crop(page);
                                     let key = render_key(
-                                        page, view_w_px, view_h_px, fit_mode, zoom, crop, ink_mode,
-                                        theme, doc_gen,
+                                        page,
+                                        layout.page_view_w,
+                                        view_h_px,
+                                        fit_mode,
+                                        zoom,
+                                        crop,
+                                        ink_mode,
+                                        theme,
+                                        doc_gen,
                                     );
                                     if let Some(rendered) = render_page_for_cache(
-                                        &doc, page, view_w_px, view_h_px, crop, fit_mode, zoom,
-                                        ink_mode, theme,
+                                        &doc,
+                                        page,
+                                        layout.page_view_w,
+                                        view_h_px,
+                                        crop,
+                                        fit_mode,
+                                        zoom,
+                                        ink_mode,
+                                        theme,
                                     ) {
                                         cache.insert(key, rendered, &pinned_now);
                                     }
@@ -3571,6 +4849,24 @@ pub fn run_reader(
                                         }
                                         .into(),
                                     );
+                                }
+                                if let Some(sel) = last_text_sel.as_ref()
+                                    && sel.doc_gen == doc_gen
+                                    && next_pages.contains(&sel.page)
+                                {
+                                    for rect in &sel.rects {
+                                        next_overlays.push(
+                                            Overlay {
+                                                page: sel.page,
+                                                rect: *rect,
+                                                color: HighlightColor::Sky.rgb(),
+                                                fill_pct: 26,
+                                                border_px: 0,
+                                                badge_px: 0,
+                                            }
+                                            .into(),
+                                        );
+                                    }
                                 }
                                 let id = next_id;
                                 next_id = next_id.wrapping_add(1).max(1);
@@ -3646,6 +4942,23 @@ pub fn run_reader(
         } else {
             Duration::from_millis(50)
         };
+        let idle_wait = if fetch_worker.in_flight_len() > 0 {
+            idle_wait.min(Duration::from_millis(50))
+        } else {
+            idle_wait
+        };
+        let idle_wait = match burst_gate.wake_in(Instant::now()) {
+            Some(wake) => idle_wait.min(wake),
+            None => idle_wait,
+        };
+        macro_rules! reset_burst {
+            () => {{
+                if burst_gate.wake_in(Instant::now()).is_some() {
+                    need_draw = true;
+                }
+                burst_gate.reset();
+            }};
+        }
         let mut processed = 0;
         while processed < 64
             && event::poll(if processed == 0 {
@@ -3667,6 +4980,7 @@ pub fn run_reader(
                     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
                     drag = None;
                     let mut next_mode: Option<Mode> = None;
+                    let mut nav_key_handled = false;
                     match &mut mode {
                         Mode::SearchInput { query } => match key.code {
                             KeyCode::Esc => {
@@ -4134,16 +5448,33 @@ pub fn run_reader(
                                         need_draw = true;
                                     }
                                     KeyCode::Char('y') => {
-                                        let mut combined = store.clone();
-                                        for (_, layer) in &agent_stores {
-                                            combined.items.extend(layer.items.iter().cloned());
-                                        }
-                                        let markdown = combined.to_markdown();
+                                        let created_ymd = annotations::utc_ymd(now_ms());
+                                        let markdown = annotations::to_obsidian_markdown(
+                                            &annotations::ExportMeta {
+                                                title: &title,
+                                                state_key: &annot_key,
+                                                created_ymd: &created_ymd,
+                                            },
+                                            &store,
+                                            &agent_stores,
+                                            &annotations::ExportOptions {
+                                                obsidian: true,
+                                                include_agent: true,
+                                            },
+                                        );
                                         match annot_dir.as_deref() {
                                             Some(dir) => {
-                                                match annotations::write_markdown_export(
-                                                    dir, &annot_key, &combined,
-                                                ) {
+                                                let export_path = annotations::markdown_export_path(
+                                                    dir, &annot_key,
+                                                );
+                                                match crate::paths::ensure_private_dir(dir)
+                                                    .and_then(|()| {
+                                                        crate::paths::write_private_file(
+                                                            &export_path,
+                                                            markdown.as_bytes(),
+                                                            true,
+                                                        )
+                                                    }) {
                                                     Ok(path) => {
                                                         let mut out = io::stdout();
                                                         if markdown.len()
@@ -4509,6 +5840,186 @@ pub fn run_reader(
                                 _ => {}
                             }
                         }
+                        Mode::StackSearch {
+                            query,
+                            editing,
+                            rows,
+                            selected,
+                            status,
+                        } => {
+                            if *editing {
+                                match key.code {
+                                    KeyCode::Esc => {
+                                        next_mode = Some(Mode::Reading);
+                                    }
+                                    KeyCode::Enter => {
+                                        let q = query.trim().to_string();
+                                        if !q.is_empty() {
+                                            last_stack_query = q.clone();
+                                            let res = stack_search(
+                                                &engine,
+                                                password.as_deref(),
+                                                &sessions,
+                                                active_idx,
+                                                &q,
+                                                200,
+                                                50,
+                                                Instant::now() + Duration::from_millis(2_500),
+                                            );
+                                            *rows = res.hits;
+                                            *selected = 0;
+                                            *editing = false;
+                                            *status = if rows.is_empty() {
+                                                "no matches".to_string()
+                                            } else {
+                                                format!(
+                                                    "{} hits across {} docs{}",
+                                                    rows.len(),
+                                                    res.searched,
+                                                    if res.truncated { " (truncated)" } else { "" }
+                                                )
+                                            };
+                                            need_draw = true;
+                                        }
+                                    }
+                                    KeyCode::Backspace => {
+                                        query.pop();
+                                        need_draw = true;
+                                    }
+                                    KeyCode::Char(ch)
+                                        if !ctrl
+                                            && !key.modifiers.contains(KeyModifiers::ALT)
+                                            && query.chars().count() < 200 =>
+                                    {
+                                        query.push(ch);
+                                        need_draw = true;
+                                    }
+                                    _ => {}
+                                }
+                            } else {
+                                match key.code {
+                                    KeyCode::Esc => {
+                                        next_mode = Some(Mode::Reading);
+                                    }
+                                    KeyCode::Char('/') => {
+                                        *editing = true;
+                                        need_draw = true;
+                                    }
+                                    KeyCode::Down | KeyCode::Char('j') => {
+                                        if !rows.is_empty() {
+                                            *selected = (*selected + 1).min(rows.len() - 1);
+                                        }
+                                        need_draw = true;
+                                    }
+                                    KeyCode::Up | KeyCode::Char('k') => {
+                                        *selected = selected.saturating_sub(1);
+                                        need_draw = true;
+                                    }
+                                    KeyCode::Char('g') => {
+                                        *selected = 0;
+                                        need_draw = true;
+                                    }
+                                    KeyCode::Char('G') => {
+                                        *selected = rows.len().saturating_sub(1);
+                                        need_draw = true;
+                                    }
+                                    KeyCode::Enter => {
+                                        let hit = rows
+                                            .get((*selected).min(rows.len().saturating_sub(1)))
+                                            .cloned();
+                                        if let Some(hit) = hit {
+                                            let target = sessions.iter().position(|session| {
+                                                session.source.state_key == hit.state_key
+                                            });
+                                            match target {
+                                                Some(target_idx) if target_idx == active_idx => {
+                                                    jump_to_location!(hit.page, hit.norm_y);
+                                                    next_mode = Some(Mode::Reading);
+                                                    need_draw = true;
+                                                }
+                                                Some(target_idx) => {
+                                                    let origin = current_origin(
+                                                        &source.state_key,
+                                                        &layout,
+                                                        doc_y,
+                                                        active_crop(layout.top_anchor(doc_y).page),
+                                                    );
+                                                    global_history.push(HistoryEntry {
+                                                        from: origin,
+                                                        to_identity: links::session_identity(
+                                                            &sessions[target_idx].source.state_key,
+                                                        ),
+                                                        to_local_depth: sessions[target_idx]
+                                                            .jump_stack
+                                                            .len(),
+                                                    });
+                                                    pending = Some(Pending::Return {
+                                                        doc: target_idx,
+                                                        page: hit.page,
+                                                        norm_y: hit.norm_y,
+                                                    });
+                                                    next_mode = Some(Mode::Reading);
+                                                    need_draw = true;
+                                                }
+                                                None => {
+                                                    *status = "document was closed".to_string();
+                                                    toast = Some((
+                                                        "document was closed".to_string(),
+                                                        Instant::now() + Duration::from_secs(3),
+                                                    ));
+                                                    need_draw = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Mode::LinkHints {
+                            typed,
+                            hints,
+                            anchor,
+                        } => {
+                            if *anchor != (doc_gen, doc_y, scroll_x, view_w_px, view_h_px) {
+                                next_mode = Some(Mode::Reading);
+                                need_draw = true;
+                            } else {
+                                match key.code {
+                                    KeyCode::Esc | KeyCode::Char(';') => {
+                                        next_mode = Some(Mode::Reading);
+                                        need_draw = true;
+                                    }
+                                    KeyCode::Backspace => {
+                                        typed.pop();
+                                        need_draw = true;
+                                    }
+                                    KeyCode::Char(ch) if ch.is_ascii_alphabetic() && !ctrl => {
+                                        let labels: Vec<String> =
+                                            hints.iter().map(|hint| hint.label.clone()).collect();
+                                        match hints::feed_hint_key(typed, &labels, ch) {
+                                            HintInput::Matched { index, background } => {
+                                                let action = hints
+                                                    .get(index)
+                                                    .map(|hint| hint.action.clone());
+                                                next_mode = Some(Mode::Reading);
+                                                need_draw = true;
+                                                if let Some(action) = action {
+                                                    run_link_action!(action, background);
+                                                }
+                                            }
+                                            HintInput::Pending | HintInput::NoMatch => {
+                                                need_draw = true;
+                                            }
+                                        }
+                                    }
+                                    _ => {
+                                        next_mode = Some(Mode::Reading);
+                                        need_draw = true;
+                                    }
+                                }
+                            }
+                        }
                         Mode::Reading => {
                             if !matches!(
                                 key.code,
@@ -4534,6 +6045,18 @@ pub fn run_reader(
                                     } else if rail_focused {
                                         rail_focused = false;
                                         need_draw = true;
+                                    } else {
+                                        let cleared = last_text_sel.take().is_some();
+                                        if tool != ToolMode::Read {
+                                            tool = ToolMode::Read;
+                                            toast = Some((
+                                                "mode: READ".to_string(),
+                                                Instant::now() + Duration::from_secs(2),
+                                            ));
+                                            need_draw = true;
+                                        } else if cleared {
+                                            need_draw = true;
+                                        }
                                     }
                                 }
                                 KeyCode::Down | KeyCode::Char('j') if rail_focused => {
@@ -4683,6 +6206,11 @@ pub fn run_reader(
                                     }
                                 }
                                 KeyCode::Char(' ') if shift => {
+                                    burst_gate.on_nav_key(
+                                        Instant::now(),
+                                        key.kind == KeyEventKind::Repeat,
+                                    );
+                                    nav_key_handled = true;
                                     let current = layout.center_page(doc_y, view_h_px);
                                     let top = layout.page_top(current);
                                     if doc_y > top.saturating_add(metrics.cell_h as u64) {
@@ -4694,10 +6222,20 @@ pub fn run_reader(
                                     }
                                 }
                                 KeyCode::Char(' ') | KeyCode::PageDown => {
+                                    burst_gate.on_nav_key(
+                                        Instant::now(),
+                                        key.kind == KeyEventKind::Repeat,
+                                    );
+                                    nav_key_handled = true;
                                     let current = layout.center_page(doc_y, view_h_px);
                                     goto_page_top!(current.saturating_add(1));
                                 }
                                 KeyCode::PageUp | KeyCode::BackTab => {
+                                    burst_gate.on_nav_key(
+                                        Instant::now(),
+                                        key.kind == KeyEventKind::Repeat,
+                                    );
+                                    nav_key_handled = true;
                                     let current = layout.center_page(doc_y, view_h_px);
                                     let top = layout.page_top(current);
                                     if doc_y > top.saturating_add(metrics.cell_h as u64) {
@@ -4730,6 +6268,11 @@ pub fn run_reader(
                                     }
                                 }
                                 KeyCode::Char('g') | KeyCode::Home => {
+                                    burst_gate.on_nav_key(
+                                        Instant::now(),
+                                        key.kind == KeyEventKind::Repeat,
+                                    );
+                                    nav_key_handled = true;
                                     jump_stack.push(layout.top_anchor(doc_y));
                                     if view_mode == ViewMode::Single {
                                         single_page = 0;
@@ -4741,22 +6284,58 @@ pub fn run_reader(
                                     }
                                 }
                                 KeyCode::Char('G') | KeyCode::End => {
+                                    burst_gate.on_nav_key(
+                                        Instant::now(),
+                                        key.kind == KeyEventKind::Repeat,
+                                    );
+                                    nav_key_handled = true;
                                     goto_page_top!(total_pages as usize - 1);
                                 }
                                 KeyCode::Backspace => {
-                                    if let Some(anchor) = jump_stack.pop() {
-                                        let page = anchor.page.min(total_pages as usize - 1);
-                                        if view_mode == ViewMode::Single {
-                                            single_page = page;
-                                            layout = rebuild_layout!();
+                                    let identity = links::session_identity(&source.state_key);
+                                    match back_step(
+                                        &identity,
+                                        jump_stack.len(),
+                                        &mut global_history,
+                                    ) {
+                                        BackStep::CrossDoc(entry) => {
+                                            match sessions.iter().position(|session| {
+                                                session.source.state_key == entry.from.state_key
+                                            }) {
+                                                Some(index) => {
+                                                    pending = Some(Pending::Return {
+                                                        doc: index,
+                                                        page: entry.from.page,
+                                                        norm_y: entry.from.norm_y,
+                                                    });
+                                                }
+                                                None => {
+                                                    toast = Some((
+                                                        "previous document was closed".to_string(),
+                                                        Instant::now() + Duration::from_secs(2),
+                                                    ));
+                                                    need_draw = true;
+                                                }
+                                            }
                                         }
-                                        doc_y = layout
-                                            .doc_y_for_top(ScrollAnchor {
-                                                page,
-                                                frac: anchor.frac,
-                                            })
-                                            .min(layout.max_scroll_y(view_h_px));
-                                        need_draw = true;
+                                        BackStep::Local => {
+                                            if let Some(anchor) = jump_stack.pop() {
+                                                let page =
+                                                    anchor.page.min(total_pages as usize - 1);
+                                                if view_mode == ViewMode::Single {
+                                                    single_page = page;
+                                                    layout = rebuild_layout!();
+                                                }
+                                                doc_y = layout
+                                                    .doc_y_for_top(ScrollAnchor {
+                                                        page,
+                                                        frac: anchor.frac,
+                                                    })
+                                                    .min(layout.max_scroll_y(view_h_px));
+                                                need_draw = true;
+                                            }
+                                        }
+                                        BackStep::None => {}
                                     }
                                 }
                                 KeyCode::Char('+') | KeyCode::Char('=') => {
@@ -4773,6 +6352,18 @@ pub fn run_reader(
                                     zoom = 1.0;
                                     measured = vec![None; total_pages as usize];
                                     relayout_keep_center!(false);
+                                }
+                                KeyCode::Char(ch) if ch == 'F' || (ch == 'f' && shift) => {
+                                    next_mode = Some(Mode::StackSearch {
+                                        query: last_stack_query.clone(),
+                                        editing: true,
+                                        rows: Vec::new(),
+                                        selected: 0,
+                                        status: format!(
+                                            "type query · Enter to search {} docs",
+                                            sessions.len()
+                                        ),
+                                    });
                                 }
                                 KeyCode::Char('f') => {
                                     fit_mode = fit_mode.toggle();
@@ -4832,7 +6423,47 @@ pub fn run_reader(
                                     tool = tool.next();
                                     need_draw = true;
                                 }
+                                KeyCode::Char(ch) if ch == 'S' || (ch == 's' && shift) => {
+                                    if seamless {
+                                        toast = Some((
+                                            "seamless article · single column".to_string(),
+                                            Instant::now() + Duration::from_secs(2),
+                                        ));
+                                        need_draw = true;
+                                    } else if metrics.cols < SPREAD_MIN_COLS
+                                        || view_mode != ViewMode::Continuous
+                                    {
+                                        toast = Some((
+                                            "spread needs >=160 cols in continuous view"
+                                                .to_string(),
+                                            Instant::now() + Duration::from_secs(2),
+                                        ));
+                                        need_draw = true;
+                                    } else {
+                                        spread = spread.toggle();
+                                        measured.fill(None);
+                                        cache.clear();
+                                        if let Some(old) = next_gpu_strip.take() {
+                                            let mut out = io::stdout();
+                                            let _ = delete_image(&mut out, old.image_id);
+                                        }
+                                        if let Some(old) = gpu_strip.take() {
+                                            let mut out = io::stdout();
+                                            let _ = delete_image(&mut out, old.image_id);
+                                            if shown_id == Some(old.image_id) {
+                                                shown_id = None;
+                                            }
+                                        }
+                                        need_clear = true;
+                                        need_draw = true;
+                                        toast = Some((
+                                            format!("spread: {}", spread.label()),
+                                            Instant::now() + Duration::from_secs(2),
+                                        ));
+                                    }
+                                }
                                 KeyCode::Char('s') => {
+                                    last_text_sel = None;
                                     tool = ToolMode::Snip;
                                     need_draw = true;
                                 }
@@ -4865,12 +6496,46 @@ pub fn run_reader(
                                     }
                                 }
                                 KeyCode::Char('h') => {
-                                    tool = ToolMode::Highlight;
-                                    need_draw = true;
+                                    let selected = last_text_sel.take().filter(|sel| {
+                                        sel.doc_gen == doc_gen && !sel.rects.is_empty()
+                                    });
+                                    match selected {
+                                        Some(sel) => {
+                                            let union = bounding_norm_rect(&sel.rects)
+                                                .unwrap_or(sel.rects[0]);
+                                            save_highlight!(sel.page, union, sel.rects, sel.text);
+                                        }
+                                        None => {
+                                            tool = ToolMode::Highlight;
+                                            need_draw = true;
+                                        }
+                                    }
                                 }
                                 KeyCode::Char('a') => {
-                                    tool = ToolMode::Note;
-                                    need_draw = true;
+                                    let selected = last_text_sel.take().filter(|sel| {
+                                        sel.doc_gen == doc_gen && !sel.rects.is_empty()
+                                    });
+                                    match selected {
+                                        Some(sel) => {
+                                            let union = bounding_norm_rect(&sel.rects)
+                                                .unwrap_or(sel.rects[0]);
+                                            next_mode = Some(Mode::NoteInput {
+                                                target: NoteTarget::New {
+                                                    doc_key: annot_key.clone(),
+                                                    page: sel.page as i32,
+                                                    rect: union,
+                                                    rects: sel.rects,
+                                                    quote: sel.text,
+                                                },
+                                                text: String::new(),
+                                            });
+                                            need_draw = true;
+                                        }
+                                        None => {
+                                            tool = ToolMode::Note;
+                                            need_draw = true;
+                                        }
+                                    }
                                 }
                                 KeyCode::Char(ch @ '1'..='4') => {
                                     if let Some(picked) = HighlightColor::from_digit(ch) {
@@ -4879,6 +6544,25 @@ pub fn run_reader(
                                             format!("color: {}", color.name()),
                                             Instant::now() + Duration::from_secs(2),
                                         ));
+                                        need_draw = true;
+                                    }
+                                }
+                                KeyCode::Char('y')
+                                    if last_text_sel
+                                        .as_ref()
+                                        .is_some_and(|sel| sel.doc_gen == doc_gen) =>
+                                {
+                                    if let Some(sel) = last_text_sel.as_ref() {
+                                        let text = sel.text.clone();
+                                        let mut out = io::stdout();
+                                        let msg = match copy_to_clipboard(&mut out, &text) {
+                                            Ok(()) => {
+                                                format!("copied {} chars", text.chars().count())
+                                            }
+                                            Err(err) => format!("copy failed: {err}"),
+                                        };
+                                        toast =
+                                            Some((msg, Instant::now() + Duration::from_secs(3)));
                                         need_draw = true;
                                     }
                                 }
@@ -5027,6 +6711,34 @@ pub fn run_reader(
                                         query: search_query.clone(),
                                     });
                                 }
+                                KeyCode::Char(';') => {
+                                    let hints = visible_link_hints(
+                                        &layout,
+                                        &doc,
+                                        doc_gen,
+                                        &mut link_cache,
+                                        &active_crop,
+                                        doc_y,
+                                        scroll_x,
+                                        view_w_px,
+                                        view_h_px,
+                                    );
+                                    if hints.is_empty() {
+                                        toast = Some((
+                                            "no links on screen".to_string(),
+                                            Instant::now() + Duration::from_secs(2),
+                                        ));
+                                        need_draw = true;
+                                    } else {
+                                        next_mode = Some(Mode::LinkHints {
+                                            typed: String::new(),
+                                            hints,
+                                            anchor: (
+                                                doc_gen, doc_y, scroll_x, view_w_px, view_h_px,
+                                            ),
+                                        });
+                                    }
+                                }
                                 KeyCode::Char('n') | KeyCode::Char('N')
                                     if !search_hits.is_empty() =>
                                 {
@@ -5051,8 +6763,17 @@ pub fn run_reader(
                         mode = next;
                         need_draw = true;
                     }
+                    if !nav_key_handled {
+                        reset_burst!();
+                    }
+                }
+                Event::Mouse(_) if matches!(mode, Mode::LinkHints { .. }) => {
+                    burst_gate.reset();
+                    mode = Mode::Reading;
+                    need_draw = true;
                 }
                 Event::Mouse(mouse) if matches!(mode, Mode::Reading) => {
+                    reset_burst!();
                     let released_drag =
                         if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
                             drag.take()
@@ -5103,12 +6824,16 @@ pub fn run_reader(
                             scroll_delta_ticks = scroll_delta_ticks.saturating_sub(1);
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
+                            if last_text_sel.take().is_some() {
+                                need_draw = true;
+                            }
                             if mouse.row < canvas_rows
                                 && let Some((start_page, _, _)) =
                                     layout.viewport_to_page(vx, vy, doc_y, scroll_x, view_h_px)
                             {
                                 drag = Some(DragState {
                                     page: start_page,
+                                    doc_gen,
                                     start_doc: (dx, dy),
                                     cur_doc: (dx, dy),
                                 });
@@ -5338,6 +7063,60 @@ pub fn run_reader(
                                                     };
                                                 }
                                             }
+                                            ToolMode::Read => {
+                                                let page_i = state.page as i32;
+                                                let selection = select_text_between_cropped_pixels(
+                                                    &doc,
+                                                    page_i,
+                                                    crop,
+                                                    slot.w,
+                                                    slot.h,
+                                                    (ax.max(0) as u32, ay.max(0) as u32),
+                                                    (bx.max(0) as u32, by.max(0) as u32),
+                                                );
+                                                let (rects, text) = match selection {
+                                                    Some(sel) => (sel.rects, sel.quote),
+                                                    None => (
+                                                        Vec::new(),
+                                                        extract_text_in_cropped_rect(
+                                                            &doc, page_i, crop, slot.w, slot.h,
+                                                            rect,
+                                                        )
+                                                        .unwrap_or_default(),
+                                                    ),
+                                                };
+                                                let text = collapse_selection_text(&text);
+                                                if text.is_empty() {
+                                                    last_text_sel = None;
+                                                } else {
+                                                    let mut out = io::stdout();
+                                                    match copy_to_clipboard(&mut out, &text) {
+                                                        Ok(()) => {
+                                                            toast = Some((
+                                                                format!(
+                                                                    "copied {} chars · h highlight · a note · y copy",
+                                                                    text.chars().count()
+                                                                ),
+                                                                Instant::now()
+                                                                    + Duration::from_secs(4),
+                                                            ));
+                                                        }
+                                                        Err(err) => {
+                                                            toast = Some((
+                                                                format!("copy failed: {err}"),
+                                                                Instant::now()
+                                                                    + Duration::from_secs(4),
+                                                            ));
+                                                        }
+                                                    }
+                                                    last_text_sel = Some(TextSelection {
+                                                        doc_gen,
+                                                        page: state.page,
+                                                        rects,
+                                                        text,
+                                                    });
+                                                }
+                                            }
                                         }
                                     }
                                 } else if let Some((page, px_x, px_y)) =
@@ -5438,68 +7217,54 @@ pub fn run_reader(
                                                 };
                                             }
                                         } else {
-                                            if let Some(target) = link_target_at_cropped_pixel(
+                                            let mut blocked = false;
+                                            let action = link_at_cropped_pixel(
+                                                &mut link_cache,
+                                                doc_gen,
                                                 &doc,
-                                                page as i32,
+                                                page,
                                                 crop,
                                                 slot.w,
                                                 slot.h,
                                                 px_x,
                                                 px_y,
-                                            ) {
-                                                match target {
-                                                    LinkTarget::Page(target_page) => {
-                                                        jump_to_location!(
-                                                            target_page.max(0) as usize,
-                                                            0.0f32
-                                                        );
-                                                    }
-                                                    LinkTarget::Web(url) => {
-                                                        let msg = match open_external_url(&url) {
-                                                            Ok(()) => format!("opened {url}"),
-                                                            Err(_) => {
-                                                                let mut out = io::stdout();
-                                                                match copy_to_clipboard(
-                                                                    &mut out, &url,
-                                                                ) {
-                                                                    Ok(()) => {
-                                                                        format!("copied {url}")
-                                                                    }
-                                                                    Err(err) => format!(
-                                                                        "failed to open link: {err}"
-                                                                    ),
-                                                                }
-                                                            }
-                                                        };
-                                                        toast = Some((
-                                                            msg,
-                                                            Instant::now() + Duration::from_secs(4),
-                                                        ));
-                                                    }
-                                                    LinkTarget::Mailto(address) => {
-                                                        let mut out = io::stdout();
-                                                        let msg = match copy_to_clipboard(
-                                                            &mut out, &address,
-                                                        ) {
-                                                            Ok(()) => {
-                                                                format!("copied {address}")
-                                                            }
-                                                            Err(err) => format!(
-                                                                "failed to copy {address}: {err}"
-                                                            ),
-                                                        };
-                                                        toast = Some((
-                                                            msg,
-                                                            Instant::now() + Duration::from_secs(4),
-                                                        ));
-                                                    }
-                                                    LinkTarget::Blocked(reason) => {
-                                                        toast = Some((
-                                                            format!("blocked {reason}: link"),
-                                                            Instant::now() + Duration::from_secs(4),
-                                                        ));
+                                            )
+                                            .map(|(_, action)| action)
+                                            .or_else(|| {
+                                                let target = link_target_at_cropped_pixel(
+                                                    &doc,
+                                                    page as i32,
+                                                    crop,
+                                                    slot.w,
+                                                    slot.h,
+                                                    px_x,
+                                                    px_y,
+                                                )?;
+                                                match links::classify(&target, None) {
+                                                    Some((_, action)) => Some(action),
+                                                    None => {
+                                                        blocked = true;
+                                                        None
                                                     }
                                                 }
+                                            });
+                                            match action {
+                                                Some(action) => {
+                                                    let background = mouse
+                                                        .modifiers
+                                                        .contains(KeyModifiers::SHIFT)
+                                                        || mouse
+                                                            .modifiers
+                                                            .contains(KeyModifiers::ALT);
+                                                    run_link_action!(action, background);
+                                                }
+                                                None if blocked => {
+                                                    toast = Some((
+                                                        "blocked link".to_string(),
+                                                        Instant::now() + Duration::from_secs(4),
+                                                    ));
+                                                }
+                                                None => {}
                                             }
                                         }
                                     }
@@ -5510,34 +7275,38 @@ pub fn run_reader(
                         _ => {}
                     }
                 }
-                Event::Paste(text) => match &mut mode {
-                    Mode::SearchInput { query } => {
-                        push_input(query, &text, 200);
-                        need_draw = true;
+                Event::Paste(text) => {
+                    reset_burst!();
+                    match &mut mode {
+                        Mode::SearchInput { query } => {
+                            push_input(query, &text, 200);
+                            need_draw = true;
+                        }
+                        Mode::Outline { filter, selected } => {
+                            push_input(filter, &text, 80);
+                            *selected = 0;
+                            need_draw = true;
+                        }
+                        Mode::NoteInput { text: body, .. } => {
+                            push_input(body, &text, 4000);
+                            need_draw = true;
+                        }
+                        Mode::Annotations {
+                            filter, filtering, ..
+                        } if *filtering => {
+                            push_input(filter, &text, 80);
+                            need_draw = true;
+                        }
+                        Mode::Docs { filter, selected } => {
+                            push_input(filter, &text, 120);
+                            *selected = 0;
+                            need_draw = true;
+                        }
+                        _ => {}
                     }
-                    Mode::Outline { filter, selected } => {
-                        push_input(filter, &text, 80);
-                        *selected = 0;
-                        need_draw = true;
-                    }
-                    Mode::NoteInput { text: body, .. } => {
-                        push_input(body, &text, 4000);
-                        need_draw = true;
-                    }
-                    Mode::Annotations {
-                        filter, filtering, ..
-                    } if *filtering => {
-                        push_input(filter, &text, 80);
-                        need_draw = true;
-                    }
-                    Mode::Docs { filter, selected } => {
-                        push_input(filter, &text, 120);
-                        *selected = 0;
-                        need_draw = true;
-                    }
-                    _ => {}
-                },
+                }
                 Event::Resize(_, _) => {
+                    burst_gate.reset();
                     drag = None;
                     smooth_target = None;
                     need_clear = true;
@@ -5607,6 +7376,7 @@ pub fn run_reader(
             session.ink_mode = ink_mode;
             session.zoom = zoom;
             session.single_page = single_page;
+            session.spread = spread;
             session.doc_y = doc_y;
             session.scroll_x = scroll_x;
             session.measured = measured;
@@ -5621,6 +7391,7 @@ pub fn run_reader(
         }
 
         if let Some(action) = pending.take() {
+            reset_burst!();
             match action {
                 Pending::SwitchTo(index) => {
                     if index < sessions.len() && index != active_idx {
@@ -5710,6 +7481,58 @@ pub fn run_reader(
                         }
                     }
                 }
+                Pending::Return {
+                    doc: target,
+                    page,
+                    norm_y,
+                } => {
+                    if target < sessions.len() {
+                        let res = sessions[target]
+                            .ensure_loaded(
+                                &engine,
+                                password.as_deref(),
+                                annot_dir.as_deref(),
+                                view_w_px,
+                                view_h_px,
+                                metrics,
+                            )
+                            .and_then(|(maybe_pdf, _)| match maybe_pdf {
+                                Some(pdf) => Ok(pdf),
+                                None => {
+                                    engine.open(&sessions[target].abs_path, password.as_deref())
+                                }
+                            });
+                        match res {
+                            Ok(fresh) => {
+                                if target != active_idx {
+                                    prev_idx = Some(active_idx);
+                                }
+                                active_idx = target;
+                                doc = fresh;
+                                opened_key = sessions[target].source.state_key.clone();
+                                opened_gen = sessions[target].doc_gen;
+                                sessions[active_idx].unseen_by = None;
+                                set_session_anchor(
+                                    &mut sessions[active_idx],
+                                    page,
+                                    norm_y,
+                                    view_w_px,
+                                    view_h_px,
+                                    metrics,
+                                );
+                                rail_selected_doc = active_idx;
+                                need_clear = rail_cols > 0;
+                                need_draw = true;
+                            }
+                            Err(err) => {
+                                toast = Some((
+                                    format!("open failed: {err:#}"),
+                                    Instant::now() + Duration::from_secs(4),
+                                ));
+                            }
+                        }
+                    }
+                }
                 Pending::Swap => {
                     if let Some(prev) = prev_idx
                         && prev < sessions.len()
@@ -5750,45 +7573,55 @@ pub fn run_reader(
                         }
                     }
                 }
-                Pending::Open(target) => match resolve_source(&target) {
-                    Ok(resolved) => {
-                        let existing = sessions
-                            .iter()
-                            .position(|session| session.source.state_key == resolved.state_key);
-                        let opened = match existing {
-                            Some(index) => Some(index),
-                            None => {
-                                match add_session(&ctx, &mut sessions, &mut next_doc_gen, resolved)
-                                {
-                                    Ok(index) => Some(index),
-                                    Err(err) => {
-                                        toast = Some((
-                                            format!("open failed: {err:#}"),
-                                            Instant::now() + Duration::from_secs(4),
-                                        ));
-                                        None
-                                    }
-                                }
-                            }
-                        };
-                        if let Some(index) = opened {
-                            if index != active_idx {
-                                prev_idx = Some(active_idx);
-                                active_idx = index;
-                            }
-                            sessions[active_idx].unseen_by = None;
-                            rail_selected_doc = active_idx;
-                            need_clear = true;
-                            need_draw = true;
+                Pending::Open(target) => {
+                    let identity = target_identity(&target);
+                    if let Some(index) = find_session_by_identity(&sessions, &identity) {
+                        if index != active_idx {
+                            prev_idx = Some(active_idx);
+                            active_idx = index;
                         }
-                    }
-                    Err(err) => {
-                        toast = Some((
-                            format!("open failed: {err:#}"),
-                            Instant::now() + Duration::from_secs(4),
+                        sessions[active_idx].unseen_by = None;
+                        rail_selected_doc = active_idx;
+                        need_clear = true;
+                        need_draw = true;
+                    } else {
+                        let origin = Some(session_origin(
+                            &sessions[active_idx],
+                            view_w_px,
+                            view_h_px,
+                            metrics,
                         ));
+                        let shown = crate::source::redact_url(&target);
+                        match fetch_worker.submit(
+                            &target,
+                            &identity,
+                            OpenIntent::Foreground,
+                            origin,
+                            OpenExtras::default(),
+                            fetch_resolver.clone(),
+                        ) {
+                            SubmitOutcome::Queued(_) => {
+                                toast = Some((
+                                    format!("fetching {shown}..."),
+                                    Instant::now() + Duration::from_secs(3),
+                                ));
+                            }
+                            SubmitOutcome::AlreadyInFlight(_) => {
+                                toast = Some((
+                                    format!("already fetching {shown}"),
+                                    Instant::now() + Duration::from_secs(3),
+                                ));
+                            }
+                            SubmitOutcome::Busy => {
+                                toast = Some((
+                                    "fetch queue full (4 max)".to_string(),
+                                    Instant::now() + Duration::from_secs(3),
+                                ));
+                            }
+                        }
+                        need_draw = true;
                     }
-                },
+                }
                 Pending::CloseActive | Pending::Close(_) => {
                     if sessions.len() <= 1 {
                         toast = Some((
@@ -5832,7 +7665,12 @@ pub fn run_reader(
                             });
                         match res {
                             Ok(fresh) => {
+                                let removed_key = sessions[index].source.state_key.clone();
                                 close_session(&ctx, &mut sessions, &mut active_idx, index);
+                                global_history.prune_closed(
+                                    &removed_key,
+                                    &links::session_identity(&removed_key),
+                                );
                                 active_idx = next_active.min(sessions.len() - 1);
                                 doc = fresh;
                                 opened_key = sessions[active_idx].source.state_key.clone();
@@ -5988,6 +7826,77 @@ mod tests {
             ..metrics
         };
         assert_eq!(gap_for(tiny, ViewMode::Continuous), 8);
+    }
+
+    #[test]
+    fn seamless_layout_has_no_gap_and_no_vertical_seam() {
+        let metrics = TerminalMetrics {
+            cols: 200,
+            rows: 24,
+            width_px: 2000,
+            height_px: 480,
+            cell_w: 10,
+            cell_h: 20,
+        };
+        assert_eq!(gap_for_session(metrics, ViewMode::Continuous, true), 0);
+        assert_eq!(gap_for_session(metrics, ViewMode::Continuous, false), 10);
+
+        let crops = seamless_crops(3);
+        for page in 0..3 {
+            let crop = crops.for_page(page);
+            assert_eq!(crop.left, 0.055);
+            assert_eq!(crop.right, 0.945);
+            assert_eq!(crop.top, 0.0);
+            assert_eq!(crop.bottom, 1.0);
+        }
+
+        let layout = StripLayout::build(
+            &[(612.0, 792.0); 3],
+            &crops,
+            true,
+            &[None, None, None],
+            600,
+            800,
+            FitMode::Width,
+            1.0,
+            0,
+            ViewMode::Continuous,
+            0,
+        );
+        assert_eq!(layout.gap, 0);
+        for pair in layout.slots.windows(2) {
+            assert_eq!(
+                pair[0].y + pair[0].h as u64,
+                pair[1].y,
+                "seamless slices must stack flush"
+            );
+        }
+    }
+
+    #[test]
+    fn selection_text_collapses_whitespace_and_signature_tracks_changes() {
+        assert_eq!(collapse_selection_text("  hello\n world\t"), "hello world");
+        assert_eq!(collapse_selection_text("\n\t "), "");
+        let rect = NormRect {
+            x0: 0.1,
+            y0: 0.2,
+            x1: 0.3,
+            y1: 0.4,
+        };
+        let sel = TextSelection {
+            doc_gen: 1,
+            page: 0,
+            rects: vec![rect],
+            text: "hello".to_string(),
+        };
+        assert_ne!(text_selection_sig(Some(&sel)), 0);
+        assert_eq!(text_selection_sig(None), 0);
+        let mut other = sel.clone();
+        other.text = "hello world".to_string();
+        assert_ne!(
+            text_selection_sig(Some(&sel)),
+            text_selection_sig(Some(&other))
+        );
     }
 
     #[test]
@@ -6276,5 +8185,492 @@ mod tests {
         assert_eq!(hidden.len(), 1, "agent layer is dropped when hidden");
         assert!(hidden.iter().all(|overlay| !overlay.hollow_badge));
         assert_eq!(hidden[0].base.fill_pct, HUMAN_FILL_PCT);
+    }
+
+    #[test]
+    fn current_origin_maps_crop_offset_into_page_space() {
+        let layout = layout_of(&[(600, 1000)], 0, 800, 600);
+        let slot = layout.slots[0];
+        let crop = CropBox {
+            left: 0.0,
+            top: 0.2,
+            right: 1.0,
+            bottom: 0.9,
+        };
+        let doc_y = slot.y + slot.h as u64 / 2;
+        let origin = current_origin("arxiv:1706.03762v7", &layout, doc_y, crop);
+        assert_eq!(origin.state_key, "arxiv:1706.03762v7");
+        assert_eq!(origin.page, 0);
+        assert!(
+            (origin.norm_y - 0.55).abs() < 0.01,
+            "unexpected norm_y {}",
+            origin.norm_y
+        );
+
+        let clamped = current_origin("doc", &layout, 0, CropBox::full());
+        assert!((0.0..=1.0).contains(&clamped.norm_y), "{}", clamped.norm_y);
+    }
+
+    #[test]
+    fn back_step_prefers_cross_doc_then_local() {
+        let mut global = GlobalHistory::default();
+        global.push(HistoryEntry {
+            from: GlobalJump {
+                state_key: "attention".to_string(),
+                page: 2,
+                norm_y: 0.5,
+            },
+            to_identity: "bahdanau".to_string(),
+            to_local_depth: 0,
+        });
+        assert!(matches!(
+            back_step("bahdanau", 0, &mut global),
+            BackStep::CrossDoc(_)
+        ));
+        assert!(global.is_empty());
+        assert!(matches!(
+            back_step("bahdanau", 1, &mut global),
+            BackStep::Local
+        ));
+        assert!(matches!(
+            back_step("bahdanau", 0, &mut global),
+            BackStep::None
+        ));
+    }
+
+    #[test]
+    fn target_identity_normalizes_links_and_paths() {
+        assert_eq!(
+            target_identity("https://arxiv.org/abs/1706.03762v7"),
+            "arxiv:1706.03762"
+        );
+        assert_eq!(target_identity("1706.03762"), "arxiv:1706.03762");
+        assert_eq!(
+            target_identity("https://example.com/notes#frag"),
+            "url:https://example.com/notes"
+        );
+        assert_eq!(target_identity("notes/paper.pdf"), "notes/paper.pdf");
+    }
+
+    #[test]
+    fn instant_target_accepts_local_pdfs_only() {
+        let dir = std::env::temp_dir().join(format!("hoja-reader-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let pdf = dir.join("sample.pdf");
+        fs::write(&pdf, b"%PDF-1.7\n1 0 obj\n").expect("write pdf");
+        assert!(is_instant_target(pdf.to_string_lossy().as_ref()));
+
+        let markdown = dir.join("notes.md");
+        fs::write(&markdown, b"# hi").expect("write md");
+        assert!(!is_instant_target(markdown.to_string_lossy().as_ref()));
+        assert!(!is_instant_target("https://example.com/paper.pdf"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn visible_link_hints_labels_fixture_links() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/1706.03762.pdf");
+        if !fixture.is_file() {
+            return;
+        }
+        let Ok(engine) = PdfEngine::load() else {
+            return;
+        };
+        let Ok(doc) = engine.open(&fixture, None) else {
+            return;
+        };
+        let dims = page_dimensions_pt(&doc);
+        let crops = DocCrops::uniform(dims.len(), CropBox::full());
+        let measured: Vec<Option<(u32, u32)>> = vec![None; dims.len()];
+        let metrics = TerminalMetrics {
+            cols: 90,
+            rows: 40,
+            width_px: 900,
+            height_px: 1600,
+            cell_w: 10,
+            cell_h: 40,
+        };
+        let layout = StripLayout::build(
+            &dims,
+            &crops,
+            false,
+            &measured,
+            900,
+            1600,
+            FitMode::Width,
+            1.0,
+            gap_for(metrics, ViewMode::Continuous),
+            ViewMode::Continuous,
+            0,
+        );
+        let mut cache: HashMap<(u32, usize), Vec<PageLink>> = HashMap::new();
+        let hints = visible_link_hints(
+            &layout,
+            &doc,
+            1,
+            &mut cache,
+            &|_| CropBox::full(),
+            0,
+            0,
+            900,
+            1600,
+        );
+        assert!(!hints.is_empty(), "fixture page 1 exposes links");
+        assert!(hints.len() <= hints::MAX_HINTS);
+        assert!(hints.iter().all(|hint| !hint.label.is_empty()));
+        let mut labels: Vec<&str> = hints.iter().map(|hint| hint.label.as_str()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), hints.len(), "hint labels are unique");
+    }
+
+    #[test]
+    fn link_hints_signature_changes_with_typed_prefix() {
+        let hint = VisibleHint {
+            label: "as".to_string(),
+            page: 0,
+            rect: NormRect {
+                x0: 0.1,
+                y0: 0.1,
+                x1: 0.2,
+                y1: 0.2,
+            },
+            class: LinkClass::InHoja,
+            action: LinkAction::Jump {
+                page: 0,
+                norm_y: 0.0,
+            },
+        };
+        let idle = link_hints_signature(&Mode::Reading);
+        assert_eq!(idle, 0);
+
+        let empty = link_hints_signature(&Mode::LinkHints {
+            typed: String::new(),
+            hints: vec![hint.clone()],
+            anchor: (1, 0, 0, 800, 600),
+        });
+        let typed = link_hints_signature(&Mode::LinkHints {
+            typed: "a".to_string(),
+            hints: vec![hint],
+            anchor: (1, 0, 0, 800, 600),
+        });
+        assert_ne!(idle, empty);
+        assert_ne!(empty, typed);
+    }
+
+    #[test]
+    fn trim_search_json_drops_tail_hits_and_sets_truncated() {
+        let snippet = "x".repeat(400);
+        let hits: Vec<serde_json::Value> = (0..400)
+            .map(|index| {
+                serde_json::json!({
+                    "index": 1,
+                    "state_key": "arxiv:1706.03762",
+                    "display_title": "Attention Is All You Need",
+                    "page_1": index + 1,
+                    "y": 0.25,
+                    "snippet": snippet,
+                })
+            })
+            .collect();
+        let mut payload = serde_json::json!({
+            "query": "attention",
+            "hits": hits,
+            "truncated": false,
+            "searched_docs": 1,
+            "skipped_docs": 0,
+        });
+        assert!(serde_json::to_vec(&payload).expect("encode").len() > 60_000);
+
+        assert!(trim_search_json(&mut payload, 60_000));
+        assert!(serde_json::to_vec(&payload).expect("encode").len() <= 60_000);
+        assert_eq!(
+            payload.get("truncated"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert!(!payload["hits"].as_array().expect("hits array").is_empty());
+
+        let mut small = serde_json::json!({"hits": [], "truncated": false});
+        assert!(!trim_search_json(&mut small, 60_000));
+
+        let mut no_hits = serde_json::json!({"query": "x".repeat(70_000)});
+        assert!(!trim_search_json(&mut no_hits, 60_000));
+
+        let mut drops_everything = serde_json::json!({
+            "hits": [{"snippet": snippet}],
+            "blob": "y".repeat(70_000),
+        });
+        assert!(trim_search_json(&mut drops_everything, 60_000));
+        assert!(
+            drops_everything["hits"]
+                .as_array()
+                .expect("hits")
+                .is_empty()
+        );
+        assert_eq!(
+            drops_everything.get("truncated"),
+            Some(&serde_json::Value::Bool(true))
+        );
+    }
+
+    fn stack_session(
+        path: &Path,
+        title: &str,
+        doc_gen: u32,
+        metrics: TerminalMetrics,
+    ) -> DocSession {
+        let source = ResolvedSource {
+            pdf_path: path.to_path_buf(),
+            watch_path: None,
+            kind: crate::compile::SourceKind::Pdf,
+            display_title: title.to_string(),
+            state_key: format!("url:{title}"),
+        };
+        DocSession::placeholder(source, false, false, doc_gen, 900, 1600, metrics)
+    }
+
+    #[test]
+    fn stack_search_searches_active_doc_first_and_respects_budget() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/1706.03762.pdf");
+        if !fixture.is_file() {
+            return;
+        }
+        let Ok(engine) = PdfEngine::load() else {
+            return;
+        };
+        let metrics = TerminalMetrics {
+            cols: 90,
+            rows: 40,
+            width_px: 900,
+            height_px: 1600,
+            cell_w: 10,
+            cell_h: 40,
+        };
+        let sessions = vec![
+            stack_session(&fixture, "Doc Alpha", 1, metrics),
+            stack_session(&fixture, "Doc Beta", 2, metrics),
+        ];
+
+        let result = stack_search(
+            &engine,
+            None,
+            &sessions,
+            1,
+            "attention",
+            4,
+            2,
+            Instant::now() + Duration::from_secs(30),
+        );
+        assert_eq!(result.searched, 2);
+        assert_eq!(result.skipped, 0);
+        assert!(result.hits.len() <= 4);
+        if let Some(first) = result.hits.first() {
+            assert_eq!(first.doc, 1, "active doc is searched first");
+        }
+        for hit in &result.hits {
+            assert!(hit.doc < sessions.len());
+            assert_eq!(hit.title, sessions[hit.doc].title());
+            assert_eq!(hit.state_key, sessions[hit.doc].source.state_key);
+            assert!((0.0..=1.0).contains(&hit.norm_y));
+            assert!(hit.page < 1000);
+        }
+        assert!(result.hits.iter().filter(|hit| hit.doc == 1).count() <= 2);
+
+        let past = stack_search(
+            &engine,
+            None,
+            &sessions,
+            1,
+            "attention",
+            4,
+            2,
+            Instant::now() - Duration::from_millis(1),
+        );
+        assert!(past.hits.is_empty());
+        assert!(past.truncated);
+        assert_eq!(past.searched, 0);
+        assert_eq!(past.skipped, sessions.len());
+
+        let blank = stack_search(
+            &engine,
+            None,
+            &sessions,
+            1,
+            "   ",
+            4,
+            2,
+            Instant::now() + Duration::from_secs(1),
+        );
+        assert!(blank.hits.is_empty());
+        assert!(!blank.truncated);
+        assert_eq!(blank.searched, 0);
+    }
+
+    #[test]
+    fn spread_gate_requires_continuous_and_wide_terminal() {
+        assert_eq!(
+            effective_spread_for(SpreadMode::Dual, ViewMode::Continuous, SPREAD_MIN_COLS),
+            SpreadMode::Dual
+        );
+        assert_eq!(
+            effective_spread_for(SpreadMode::Dual, ViewMode::Continuous, SPREAD_MIN_COLS - 1),
+            SpreadMode::Single
+        );
+        assert_eq!(
+            effective_spread_for(SpreadMode::Dual, ViewMode::Single, 200),
+            SpreadMode::Single
+        );
+        assert_eq!(
+            effective_spread_for(SpreadMode::Single, ViewMode::Continuous, 200),
+            SpreadMode::Single
+        );
+
+        let metrics = TerminalMetrics {
+            cols: 160,
+            rows: 40,
+            width_px: 1600,
+            height_px: 1600,
+            cell_w: 10,
+            cell_h: 40,
+        };
+        assert_eq!(spread_gutter_for(metrics, SpreadMode::Dual), 20);
+        assert_eq!(spread_gutter_for(metrics, SpreadMode::Single), 0);
+    }
+
+    #[test]
+    fn dual_spread_renders_at_page_view_width() {
+        let dims = vec![(612.0, 792.0); 4];
+        let crops = DocCrops::uniform(4, CropBox::full());
+        let measured = vec![None; 4];
+        let single = StripLayout::build(
+            &dims,
+            &crops,
+            false,
+            &measured,
+            1600,
+            1200,
+            FitMode::Width,
+            1.0,
+            8,
+            ViewMode::Continuous,
+            0,
+        );
+        let dual = StripLayout::build_spread(
+            &dims,
+            &crops,
+            false,
+            &measured,
+            1600,
+            1200,
+            FitMode::Width,
+            1.0,
+            8,
+            ViewMode::Continuous,
+            0,
+            SpreadMode::Dual,
+            20,
+        );
+
+        assert_eq!(single.page_view_w, 1600);
+        assert_eq!(dual.page_view_w, (1600 - 20) / 2);
+        assert_eq!(dual.spread, SpreadMode::Dual);
+        assert_eq!(dual.slots[0].y, dual.slots[1].y);
+        assert_ne!(dual.slots[0].x, dual.slots[1].x);
+        for slot in dual.slots.iter().take(2) {
+            assert!(slot.w <= dual.page_view_w);
+        }
+    }
+
+    #[test]
+    fn full_norm_y_survives_crop_round_trip() {
+        let crop = CropBox {
+            left: 0.0,
+            top: 0.10,
+            right: 1.0,
+            bottom: 0.90,
+        };
+        for frac in [0.0f32, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+            let full = crop_frac_to_full_norm_y(frac, &crop);
+            let back = full_norm_y_to_crop_frac(full, &crop);
+            assert!(
+                (back - frac).abs() < 1e-4,
+                "frac {frac} -> full {full} -> {back}"
+            );
+            assert!((0.0..=1.0).contains(&full));
+        }
+        assert_eq!(full_norm_y_to_crop_frac(0.0, &crop), 0.0);
+        assert_eq!(full_norm_y_to_crop_frac(1.0, &crop), 1.0);
+        assert!((crop_frac_to_full_norm_y(0.5, &crop) - 0.5).abs() < 1e-6);
+        assert!((crop_frac_to_full_norm_y(0.0, &crop) - 0.10).abs() < 1e-6);
+        assert!((crop_frac_to_full_norm_y(1.0, &crop) - 0.90).abs() < 1e-6);
+    }
+
+    #[test]
+    fn link_rect_in_crop_rejects_cropped_out_and_zero_area_rects() {
+        let crop = CropBox {
+            left: 0.1,
+            top: 0.1,
+            right: 0.9,
+            bottom: 0.9,
+        };
+        let visible = NormRect {
+            x0: 0.2,
+            y0: 0.2,
+            x1: 0.5,
+            y1: 0.5,
+        };
+        let (x0, y0, x1, y1) =
+            link_rect_in_crop(visible, crop, 400, 600).expect("visible link survives the crop");
+        assert!(x1 > x0 && y1 > y0, "positive cropped pixel area");
+
+        for outside in [
+            NormRect {
+                x0: 0.2,
+                y0: 0.0,
+                x1: 0.5,
+                y1: 0.05,
+            },
+            NormRect {
+                x0: 0.2,
+                y0: 0.95,
+                x1: 0.5,
+                y1: 1.0,
+            },
+            NormRect {
+                x0: 0.0,
+                y0: 0.2,
+                x1: 0.05,
+                y1: 0.5,
+            },
+            NormRect {
+                x0: 0.95,
+                y0: 0.2,
+                x1: 1.0,
+                y1: 0.5,
+            },
+            NormRect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 0.0,
+                y1: 0.0,
+            },
+            NormRect {
+                x0: 0.95,
+                y0: 0.95,
+                x1: 0.95,
+                y1: 0.95,
+            },
+            NormRect {
+                x0: 0.9,
+                y0: 0.2,
+                x1: 0.95,
+                y1: 0.5,
+            },
+        ] {
+            assert!(
+                link_rect_in_crop(outside, crop, 400, 600).is_none(),
+                "{outside:?} must not produce a hint"
+            );
+        }
     }
 }

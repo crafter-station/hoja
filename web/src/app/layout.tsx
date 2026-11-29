@@ -51,6 +51,7 @@ const ENTITY_GRAPH = {
       alternateName: "hoja.crafter.run",
       url: SITE_URL,
       hasPart: [
+        { "@id": `${SITE_URL}/docs#page` },
         {
           "@id": ENTITY_IDS.aboutPage,
           breadcrumb: { "@id": ENTITY_IDS.aboutBreadcrumb },
@@ -69,7 +70,7 @@ const ENTITY_GRAPH = {
       url: SITE_URL,
       applicationCategory: "DeveloperApplication",
       operatingSystem: "macOS, Linux",
-      softwareVersion: "0.2.0",
+      softwareVersion: "0.2.1",
       isAccessibleForFree: true,
       license: "https://opensource.org/licenses/MIT",
       codeRepository: "https://github.com/crafter-station/hoja",
@@ -145,6 +146,8 @@ export const metadata: Metadata = {
   },
 };
 
+const THEME_BOOTSTRAP = `(function(){try{var p=localStorage.getItem("hoja-theme");if(p!=="dark"&&p!=="light"){p="system";}var r=p;if(p==="system"){r=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}var e=document.documentElement;e.dataset.theme=r;e.dataset.themePref=p;e.style.colorScheme=r;}catch(err){}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -153,8 +156,15 @@ export default function RootLayout({
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${instrumentSerif.variable} ${geist.variable} ${geistMono.variable}`}
     >
+      <head>
+        <script
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: first-paint theme bootstrap, no flash
+          dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP }}
+        />
+      </head>
       <body>
         <script
           type="application/ld+json"

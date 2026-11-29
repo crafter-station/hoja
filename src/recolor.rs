@@ -266,8 +266,17 @@ impl RecolorLut {
             };
             let chroma = lab.a.hypot(lab.b);
             let w = smoothstep(0.03, 0.08, chroma);
+            let out_l = if bg.l < fg.l {
+                // On dark terminals, colored ink strokes (syntax tokens, links, colored
+                // labels) need higher lightness than their inverted paper value so they
+                // stay crisp and legible without washing out light pastel diagram fills.
+                let ink_boost = w * smoothstep(0.22, 0.50, t) * 0.62;
+                lerp(neutral.l, fg.l.max(0.80), ink_boost)
+            } else {
+                neutral.l
+            };
             let out = Oklab {
-                l: neutral.l,
+                l: out_l,
                 a: lerp(neutral.a, lab.a, w),
                 b: lerp(neutral.b, lab.b, w),
             };
@@ -314,6 +323,7 @@ pub fn estimate_paper_and_ink_bins(rgba: &[u8]) -> (u8, u8) {
 
     let step = (pixel_count / 8192).max(1);
     let mut hist = [0u32; 256];
+    let mut neutral_total = 0u32;
     let mut i = 0;
     while i < pixel_count {
         let base = i * 4;
@@ -323,16 +333,31 @@ pub fn estimate_paper_and_ink_bins(rgba: &[u8]) -> (u8, u8) {
         if (r - g).abs() <= 16 && (g - b).abs() <= 16 {
             let lum = ((r * 77 + g * 150 + b * 29) >> 8).clamp(0, 255) as usize;
             hist[lum] += 1;
+            neutral_total += 1;
         }
         i += step;
     }
 
+    // Prefer the brightest significant neutral background bin (>= 2% of neutral samples)
+    // so pages mostly covered by a shaded code card still anchor paper to the true margin
+    // white (255), while cream/aged scanned pages still anchor to their actual paper tone.
+    let min_paper_count = (neutral_total / 50).max(1);
     let mut paper_bin = 255usize;
-    let mut best_count = 0u32;
-    for (bin, &count) in hist.iter().enumerate().skip(180) {
-        if count > best_count {
-            best_count = count;
+    let mut found_bright = false;
+    for bin in (180..=255).rev() {
+        if hist[bin] >= min_paper_count {
             paper_bin = bin;
+            found_bright = true;
+            break;
+        }
+    }
+    if !found_bright {
+        let mut best_count = 0u32;
+        for (bin, &count) in hist.iter().enumerate().skip(180) {
+            if count > best_count {
+                best_count = count;
+                paper_bin = bin;
+            }
         }
     }
 
@@ -391,7 +416,13 @@ fn with_cached_lut<R>(
     })
 }
 
-fn is_white_bg_diagram(rgba: &[u8], width: u32, height: u32, rect: PixelRect) -> bool {
+fn is_white_bg_diagram(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    rect: PixelRect,
+    theme_is_light: bool,
+) -> bool {
     let x0 = rect.x.min(width);
     let y0 = rect.y.min(height);
     let x1 = rect.x.saturating_add(rect.w).min(width);
@@ -408,15 +439,25 @@ fn is_white_bg_diagram(rgba: &[u8], width: u32, height: u32, rect: PixelRect) ->
 
     let mut border_total = 0u32;
     let mut border_white = 0u32;
+    let mut border_light = 0u32;
+    let mut top_total = 0u32;
+    let mut top_white = 0u32;
     let mut total = 0u32;
     let mut white = 0u32;
     let mut light_canvas = 0u32;
+    let mut light_gray = 0u32;
     let mut chroma_seen = [false; 4096];
     let mut chroma_buckets = 0u32;
 
+    let cut_top = y0 <= 2;
+    let cut_bottom = y1.saturating_add(2) >= height;
+    let cut_left = x0 <= 2;
+    let cut_right = x1.saturating_add(2) >= width;
     let mut y = y0;
     while y < y1 {
         let row = (y as usize) * (width as usize) * 4;
+        let on_top_edge = !cut_top && y < y0 + bw;
+        let on_bottom_edge = !cut_bottom && y >= y1.saturating_sub(bw);
         let mut x = x0;
         while x < x1 {
             let idx = row + (x as usize) * 4;
@@ -427,12 +468,16 @@ fn is_white_bg_diagram(rgba: &[u8], width: u32, height: u32, rect: PixelRect) ->
             let min_c = r.min(g).min(b);
             let is_w = r >= 245 && g >= 245 && b >= 245;
             let is_light = r >= 224 && g >= 224 && b >= 224 && (max_c - min_c) <= 18;
+            let is_light_gray = r >= 195 && g >= 195 && b >= 195 && (max_c - min_c) <= 18;
             total += 1;
             if is_w {
                 white += 1;
             }
             if is_light {
                 light_canvas += 1;
+            }
+            if is_light_gray {
+                light_gray += 1;
             }
             if max_c - min_c >= 24 {
                 let bucket =
@@ -442,14 +487,21 @@ fn is_white_bg_diagram(rgba: &[u8], width: u32, height: u32, rect: PixelRect) ->
                     chroma_buckets += 1;
                 }
             }
-            if x < x0 + bw
-                || x >= x1.saturating_sub(bw)
-                || y < y0 + bw
-                || y >= y1.saturating_sub(bw)
-            {
+            let on_left_edge = !cut_left && x < x0 + bw;
+            let on_right_edge = !cut_right && x >= x1.saturating_sub(bw);
+            if on_top_edge {
+                top_total += 1;
+                if is_w {
+                    top_white += 1;
+                }
+            }
+            if on_left_edge || on_right_edge || on_top_edge || on_bottom_edge {
                 border_total += 1;
                 if is_w {
                     border_white += 1;
+                }
+                if is_light_gray {
+                    border_light += 1;
                 }
             }
             x += step;
@@ -457,22 +509,43 @@ fn is_white_bg_diagram(rgba: &[u8], width: u32, height: u32, rect: PixelRect) ->
         y += step;
     }
 
-    if total == 0 || border_total == 0 {
+    if total == 0 {
+        return false;
+    }
+    let total_frac = white as f32 / total as f32;
+    let light_frac = light_canvas as f32 / total as f32;
+    let light_gray_frac = light_gray as f32 / total as f32;
+    // Monochrome black-on-white pages/screenshots (e.g. framed LaTeX figures) always recolor.
+    if rw >= 32 && rh >= 32 && chroma_buckets <= 8 && (0.65..=0.995).contains(&total_frac) {
+        return true;
+    }
+    if border_total == 0 {
         return false;
     }
     let border_frac = border_white as f32 / border_total as f32;
-    let total_frac = white as f32 / total as f32;
-    let light_frac = light_canvas as f32 / total as f32;
+    let border_light_frac = border_light as f32 / border_total as f32;
+    let top_frac = if top_total > 0 {
+        top_white as f32 / top_total as f32
+    } else {
+        0.0
+    };
 
     if rw < 32 || rh < 32 {
         return border_frac >= 0.40 && (0.25..=0.995).contains(&total_frac);
     }
 
+    if theme_is_light && (border_frac >= 0.70 || border_light_frac >= 0.85) {
+        return true;
+    }
+
     total_frac <= 0.995
-        && light_frac <= 0.995
         && ((border_frac >= 0.80 && total_frac >= 0.65)
             || (border_frac >= 0.72 && light_frac >= 0.65)
-            || (border_frac >= 0.85 && total_frac >= 0.42 && chroma_buckets <= 96))
+            || (border_light_frac >= 0.85 && light_frac >= 0.55)
+            || (border_frac >= 0.85 && total_frac >= 0.42 && chroma_buckets <= 96)
+            || (border_frac >= 0.90 && total_frac >= 0.28 && chroma_buckets <= 160)
+            || (!cut_top && top_frac >= 0.80 && total_frac >= 0.22)
+            || (light_gray_frac >= 0.42 && total_frac >= 0.18 && border_light_frac >= 0.45))
 }
 
 fn tighten_colorbar_mask(rgba: &[u8], width: u32, height: u32, rect: PixelRect) -> PixelRect {
@@ -490,6 +563,7 @@ fn tighten_colorbar_mask(rgba: &[u8], width: u32, height: u32, rect: PixelRect) 
 
     let mut border_total = 0u32;
     let mut border_white = 0u32;
+    let mut chroma_px = 0u64;
     let mut min_cx = u32::MAX;
     let mut max_cx = 0u32;
     let mut min_cy = u32::MAX;
@@ -511,6 +585,7 @@ fn tighten_colorbar_mask(rgba: &[u8], width: u32, height: u32, rect: PixelRect) 
             let max_c = r.max(g).max(b);
             let min_c = r.min(g).min(b);
             if max_c - min_c >= 24 {
+                chroma_px += 1;
                 min_cx = min_cx.min(x);
                 max_cx = max_cx.max(x);
                 min_cy = min_cy.min(y);
@@ -527,11 +602,18 @@ fn tighten_colorbar_mask(rgba: &[u8], width: u32, height: u32, rect: PixelRect) 
         return rect;
     }
 
+    let core_w = max_cx - min_cx + 1;
+    let core_h = max_cy - min_cy + 1;
+    let core_area = (core_w as u64) * (core_h as u64);
+    if chroma_px.saturating_mul(4) < core_area {
+        return rect;
+    }
+
     PixelRect {
         x: min_cx,
         y: min_cy,
-        w: max_cx - min_cx + 1,
-        h: max_cy - min_cy + 1,
+        w: core_w,
+        h: core_h,
     }
 }
 
@@ -546,6 +628,7 @@ pub fn recolor_page_rgba(
         return;
     }
 
+    let theme_is_light = rgb_to_oklab(theme.bg).l > 0.75;
     let page_area = (width as u64) * (height as u64);
     let active_masks: Vec<PixelRect> = image_rects
         .iter()
@@ -563,7 +646,7 @@ pub fn recolor_page_rgba(
         .filter(|rect| {
             // White-background line diagrams (e.g. rasterized TikZ/flowcharts) blend into
             // the terminal theme while photos and tightened colorbar cores remain masked.
-            !is_white_bg_diagram(rgba, width, height, *rect)
+            !is_white_bg_diagram(rgba, width, height, *rect, theme_is_light)
         })
         .collect();
 
@@ -934,5 +1017,200 @@ mod tests {
         recolor_page_rgba(&mut a, 80, 80, theme, &[]);
         recolor_page_rgba(&mut b, 80, 80, theme, &[]);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn light_theme_blends_white_bordered_diagram_into_terminal_bg() {
+        let light = Theme {
+            bg: Rgb::new(0xf5, 0xf5, 0xf5),
+            fg: Rgb::new(0x18, 0x18, 0x1b),
+            source: ThemeSource::Fallback,
+        };
+        let mut rgba = solid(200, 200, Rgb::new(255, 255, 255));
+        // Colorful pink/blue manifold filling >60% of the inner rect with white border
+        for y in 30..170 {
+            for x in 30..170 {
+                let idx = (y * 200 + x) * 4;
+                rgba[idx] = 240;
+                rgba[idx + 1] = 175;
+                rgba[idx + 2] = 195;
+            }
+        }
+        let rect = PixelRect {
+            x: 15,
+            y: 15,
+            w: 170,
+            h: 170,
+        };
+        recolor_page_rgba(&mut rgba, 200, 200, light, &[rect]);
+        // White border inside the image rect now blends cleanly to light.bg (#f5f5f5), not stuck at #ffffff.
+        let border_px = (20 * 200 + 20) * 4;
+        assert!(
+            (rgba[border_px] as i32 - light.bg.r as i32).abs() <= 4,
+            "expected white border to match light bg {}, got {:?}",
+            light.bg.r,
+            &rgba[border_px..border_px + 3]
+        );
+    }
+
+    #[test]
+    fn dark_theme_lifts_syntax_highlight_colors_for_crisp_contrast() {
+        let silver_dark = Theme {
+            bg: Rgb::new(0x17, 0x17, 0x17),
+            fg: Rgb::new(0xb4, 0xb4, 0xb4),
+            source: ThemeSource::Fallback,
+        };
+        let lut = RecolorLut::build(silver_dark, 1.0, 0.0);
+        // Crimson keyword (#a71d5d) and blue function/link (#1d5fa7) on white paper
+        let kw = lut.map(0xa7, 0x1d, 0x5d);
+        let fn_blue = lut.map(0x1d, 0x5f, 0xa7);
+        assert!(
+            rgb_to_oklab(kw).l >= 0.62,
+            "keyword contrast too low on dark bg: {kw:?} L={}",
+            rgb_to_oklab(kw).l
+        );
+        assert!(
+            rgb_to_oklab(fn_blue).l >= 0.62,
+            "blue syntax/link contrast too low on dark bg: {fn_blue:?} L={}",
+            rgb_to_oklab(fn_blue).l
+        );
+    }
+
+    #[test]
+    fn rounded_light_card_diagram_recolors_in_dark_mode_and_text_strip_is_not_colorbar() {
+        let theme = dark_theme();
+        let mut rgba = solid(320, 120, Rgb::new(255, 255, 255));
+        // Rounded light-gray (#f4f4f4) card filling a wide strip with sparse colored anti-alias pixels
+        for y in 10..50 {
+            for x in 10..310 {
+                let idx = (y * 320 + x) * 4;
+                rgba[idx] = 244;
+                rgba[idx + 1] = 244;
+                rgba[idx + 2] = 244;
+            }
+        }
+        // Two tiny colored specks on opposite ends of the strip (simulating JPEG ringing on text)
+        for &(x, y) in &[(40usize, 30usize), (280, 30)] {
+            let idx = (y * 320 + x) * 4;
+            rgba[idx] = 180;
+            rgba[idx + 1] = 80;
+            rgba[idx + 2] = 80;
+        }
+        let strip = PixelRect {
+            x: 10,
+            y: 10,
+            w: 300,
+            h: 40,
+        };
+        assert_eq!(tighten_colorbar_mask(&rgba, 320, 120, strip), strip);
+        recolor_page_rgba(&mut rgba, 320, 120, theme, &[strip]);
+        let bg_px = (25 * 320 + 160) * 4;
+        assert!(
+            rgba[bg_px] < 80 && rgba[bg_px + 1] < 80 && rgba[bg_px + 2] < 80,
+            "light-gray diagram card should blend into dark theme, got {:?}",
+            &rgba[bg_px..bg_px + 3]
+        );
+    }
+
+    #[test]
+    fn paper_bin_stays_white_when_code_block_covers_most_of_page() {
+        // 80% of page is a shaded code block (luma 236), 20% is white margin (255).
+        let mut rgba = solid(200, 200, Rgb::new(255, 255, 255));
+        for y in 10..190 {
+            for x in 10..190 {
+                let idx = (y * 200 + x) * 4;
+                rgba[idx] = 236;
+                rgba[idx + 1] = 236;
+                rgba[idx + 2] = 236;
+            }
+        }
+        let (paper_bin, _) = estimate_paper_and_ink_bins(&rgba);
+        assert_eq!(paper_bin, 255);
+    }
+
+    #[test]
+    fn sliced_top_cut_diagram_and_framed_bw_screenshot_recolor_in_dark_mode() {
+        let theme = dark_theme();
+        // 1. Diagram sliced at top edge (y0 == 0) with colored boxes crossing the cut line
+        let mut rgba = solid(300, 200, Rgb::new(255, 255, 255));
+        for y in 0..40 {
+            for x in 40..260 {
+                let idx = (y * 300 + x) * 4;
+                rgba[idx] = 160;
+                rgba[idx + 1] = 190;
+                rgba[idx + 2] = 245;
+            }
+        }
+        let rect = PixelRect {
+            x: 20,
+            y: 0,
+            w: 260,
+            h: 120,
+        };
+        recolor_page_rgba(&mut rgba, 300, 200, theme, &[rect]);
+        let white_corner = (100 * 300 + 30) * 4;
+        assert!(
+            rgba[white_corner] < 60,
+            "sliced diagram white background must recolor dark, got {:?}",
+            &rgba[white_corner..white_corner + 3]
+        );
+
+        // 2. Framed black-on-white LaTeX screenshot (black 2px outer frame, 80% white paper)
+        let mut bw = solid(300, 200, Rgb::new(255, 255, 255));
+        for x in 20..280 {
+            for &y in &[20usize, 21, 178, 179] {
+                let idx = (y * 300 + x) * 4;
+                bw[idx] = 0;
+                bw[idx + 1] = 0;
+                bw[idx + 2] = 0;
+            }
+        }
+        for y in 20..180 {
+            for &x in &[20usize, 21, 278, 279] {
+                let idx = (y * 300 + x) * 4;
+                bw[idx] = 0;
+                bw[idx + 1] = 0;
+                bw[idx + 2] = 0;
+            }
+        }
+        let bw_rect = PixelRect {
+            x: 20,
+            y: 20,
+            w: 260,
+            h: 160,
+        };
+        recolor_page_rgba(&mut bw, 300, 200, theme, &[bw_rect]);
+        let paper_inside = (100 * 300 + 150) * 4;
+        assert!(
+            bw[paper_inside] < 60,
+            "framed B&W LaTeX figure must recolor dark, got {:?}",
+            &bw[paper_inside..paper_inside + 3]
+        );
+
+        // 3. White-top highlighted text/code figure where pastel highlights touch left edge (#65)
+        let mut hl = solid(300, 200, Rgb::new(255, 255, 255));
+        for y in 40..200 {
+            if (y / 14) % 2 == 0 {
+                for x in 20..260 {
+                    let idx = (y * 300 + x) * 4;
+                    hl[idx] = 185;
+                    hl[idx + 1] = 215;
+                    hl[idx + 2] = 248;
+                }
+            }
+        }
+        let hl_rect = PixelRect {
+            x: 20,
+            y: 20,
+            w: 260,
+            h: 180,
+        };
+        recolor_page_rgba(&mut hl, 300, 200, theme, &[hl_rect]);
+        let white_gap = (25 * 300 + 25) * 4;
+        assert!(
+            hl[white_gap] < 60,
+            "white-top highlighted text figure must recolor dark, got {:?}",
+            &hl[white_gap..white_gap + 3]
+        );
     }
 }

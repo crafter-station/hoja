@@ -1,5 +1,5 @@
 /**
- * hoja.crafter.run — Faithful WebGL2 OKLab Ink Transfer Engine
+ * hoja.crafter.run: Faithful WebGL2 OKLab Ink Transfer Engine
  *
  * Implements the exact perceptual transfer from src/recolor.rs (lines 40-278):
  * - sRGB <-> linear <-> OKLab (Björn Ottosson matrices)

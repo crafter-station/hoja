@@ -1,4 +1,5 @@
 import DocsCopyBlock from "@/components/DocsCopyBlock";
+import { SiteHeader } from "@/components/SiteHeader";
 import { ENTITY_IDS, OG_ALT, SITE_URL } from "@/lib/site-copy";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -8,7 +9,7 @@ const DOCS_PAGE_ID = `${SITE_URL}/docs#page`;
 const DOCS_BREADCRUMB_ID = `${SITE_URL}/docs#breadcrumb`;
 
 const DOCS_DESCRIPTION =
-  "Install hoja v0.2.0, read any PDF or arXiv paper in your terminal, run live LaTeX and Markdown, and hand exact equations to a coding agent.";
+  "Install hoja v0.2.1, read PDFs, arXiv papers, web articles, EPUB books, and Typst source in your terminal, follow citations inside your stack, and search every open document.";
 
 const DOCS_GRAPH = {
   "@context": "https://schema.org",
@@ -39,7 +40,7 @@ const DOCS_GRAPH = {
       breadcrumb: { "@id": DOCS_BREADCRUMB_ID },
       author: { "@id": ENTITY_IDS.person },
       publisher: { "@id": ENTITY_IDS.organization },
-      version: "0.2.0",
+      version: "0.2.1",
       dateModified: "2026-11-29",
       proficiencyLevel: "Expert",
       dependencies:
@@ -92,11 +93,12 @@ export const metadata: Metadata = {
 const TOC = [
   { id: "quick-start", label: "Quick start" },
   { id: "arxiv", label: "arXiv reading desk" },
-  { id: "pdf", label: "Any PDF" },
+  { id: "pdf", label: "PDFs, articles, books" },
   { id: "watch", label: "Live LaTeX and Markdown" },
+  { id: "citations", label: "Link hints and citations" },
   { id: "handoff", label: "Equation handoff" },
   { id: "annotations", label: "Human and agent notes" },
-  { id: "control-plane", label: "Control plane and Rex" },
+  { id: "control-plane", label: "Stack search and control" },
   { id: "skills", label: "Teach your agent" },
   { id: "performance", label: "GPU scroll and perf" },
   { id: "controls", label: "Controls reference" },
@@ -171,43 +173,26 @@ export default function DocsPage() {
         dangerouslySetInnerHTML={{ __html: JSON.stringify(DOCS_GRAPH) }}
       />
 
-      <div className="docs-shell">
-        <nav className="docs-topnav" aria-label="Primary">
-          <Link className="docs-topnav-back" href="/">
-            <span aria-hidden="true">←</span> Back to demo
-          </Link>
-          <div className="docs-topnav-links">
-            <Link href="/about">About &amp; FAQ</Link>
-            <a
-              href="https://github.com/crafter-station/hoja"
-              target="_blank"
-              rel="noreferrer"
-            >
-              GitHub
-            </a>
-          </div>
-        </nav>
+      <SiteHeader />
 
+      <div className="docs-shell">
         <header className="docs-hero">
-          <nav aria-label="Breadcrumb" className="docs-crumb">
-            <Link href="/">hoja</Link>
-            <span aria-hidden="true">/</span>
-            <span>Docs</span>
-          </nav>
-          <p className="eyebrow">Documentation · v0.2.0</p>
+          <p className="eyebrow">Documentation · v0.2.1</p>
           <h1 className="chapter-title docs-title">
             Every flag, key, and path <em>in one page.</em>
           </h1>
           <p className="docs-lead docs-hero-lead">
-            Install hoja, open a paper by arXiv ID, keep twenty of them in one
-            stack, and let the agent in the next pane read and write beside you.
-            Everything below matches the shipped v0.2.0 binary.
+            Install hoja, open a paper by arXiv ID, a web article, a book, or a
+            Typst file, keep twenty of them in one stack, follow citations
+            without losing your place, and let the agent in the next pane read
+            and write beside you. Everything below matches the shipped v0.2.1
+            binary.
           </p>
           <div className="docs-badge-row">
             <span className="docs-badge">MIT</span>
             <span className="docs-badge">macOS + Linux</span>
             <span className="docs-badge">Ghostty + Rex</span>
-            <span className="docs-badge docs-badge-accent">v0.2.0</span>
+            <span className="docs-badge docs-badge-accent">v0.2.1</span>
           </div>
         </header>
 
@@ -257,7 +242,7 @@ bun add -g @crafter/hoja`}
                 label="setup"
                 code={`
 hoja setup      # downloads and SHA-256 verifies pinned libpdfium into the cache dir
-hoja doctor     # checks Kitty graphics, OSC 10/11 theme, libpdfium, tectonic, typst
+hoja doctor     # checks Kitty graphics, OSC 10/11 theme, libpdfium, tectonic, typst, tmux
 hoja 1706.03762 # open Attention Is All You Need in your terminal theme`}
               />
               <div className="docs-grid-2">
@@ -273,7 +258,8 @@ hoja 1706.03762 # open Attention Is All You Need in your terminal theme`}
                     </li>
                     <li>
                       Optional: <code className="docs-inline-code">typst</code>{" "}
-                      for Markdown math and{" "}
+                      for Markdown math, Typst files, web articles, and EPUB
+                      books, and{" "}
                       <code className="docs-inline-code">tectonic</code> for
                       TeX.
                     </li>
@@ -304,7 +290,14 @@ hoja 1706.03762 # open Attention Is All You Need in your terminal theme`}
                 Run <code className="docs-inline-code">hoja setup</code> once
                 per machine. Upgrades keep the same cache;{" "}
                 <code className="docs-inline-code">hoja doctor</code> is the
-                fastest way to see which optional tool is missing.
+                fastest way to see which optional tool is missing. Inside tmux,
+                graphics passthrough wrapping is automatic, and{" "}
+                <code className="docs-inline-code">hoja doctor</code> prints the
+                one setting that can still block frames:{" "}
+                <code className="docs-inline-code">
+                  tmux set -g allow-passthrough on
+                </code>
+                .
               </Callout>
             </Section>
 
@@ -376,6 +369,22 @@ hoja https://arxiv.org/abs/2305.10601`}
                     </tr>
                     <tr>
                       <td>
+                        <Key>F</Key>
+                      </td>
+                      <td>Search every open document and jump into a hit</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <Key>S</Key>
+                      </td>
+                      <td>
+                        Side-by-side{" "}
+                        <code className="docs-inline-code">2up</code> spread on
+                        terminals at 160 columns or wider
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>
                         <Key>T</Key>
                       </td>
                       <td>Read annotations across the whole stack</td>
@@ -402,20 +411,69 @@ hoja https://arxiv.org/abs/2305.10601`}
               kicker="03 · Inputs"
               title={
                 <>
-                  Any PDF: books, decks, <em>scans, URLs.</em>
+                  PDFs, web articles, books, <em>Typst source.</em>
                 </>
               }
-              lead="hoja is not an arXiv viewer with extra steps. The same reader opens a 500 page book, a dark conference deck, a password-protected report, and a remote PDF."
+              lead="hoja is not an arXiv viewer with extra steps. The same reader opens a 500 page book, a dark conference deck, a password-protected report, a remote PDF, a blog post, an EPUB novel, and a Typst file."
             >
               <Code
                 label="open anything"
                 code={`
 hoja book.pdf                        # local file
 hoja https://example.com/paper.pdf   # remote http(s) URL
+hoja https://example.com/post        # web article, converted and compiled by Typst
+hoja novel.epub                      # EPUB book, unpacked in memory
+hoja notes.typ --watch               # Typst source, live reload on save
 hoja secret.pdf --password 'hunter2' # encrypted PDF
 export HOJA_PDF_PASSWORD='hunter2'   # or keep it out of shell history
 hoja secret.pdf`}
               />
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Source</th>
+                      <th scope="col">Pipeline</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>.pdf, arXiv ID, remote PDF</td>
+                      <td>
+                        pdfium over the Kitty Graphics Protocol, downloads
+                        capped at 512 MiB
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>http(s) article</td>
+                      <td>
+                        HTML to Markdown, then sandboxed Typst, cached with the
+                        page title
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>.epub</td>
+                      <td>
+                        Unpacked in memory, then the same sandboxed Typst
+                        pipeline
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>.typ</td>
+                      <td>
+                        <code className="docs-inline-code">
+                          typst compile --root
+                        </code>{" "}
+                        on the source itself
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>.md and .tex</td>
+                      <td>cmarker plus mitex, and tectonic</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
               <ul className="docs-list">
                 <li>
                   <strong>Long books stay flat.</strong> A bounded 8 page LRU
@@ -444,7 +502,27 @@ hoja secret.pdf`}
                   <code className="docs-inline-code">%PDF-</code> and is capped
                   at 512 MiB before it reaches the renderer.
                 </li>
+                <li>
+                  <strong>Articles arrive as clean Markdown.</strong>{" "}
+                  <code className="docs-inline-code">defuddle</code> runs when
+                  it is on <code className="docs-inline-code">PATH</code>.
+                  Otherwise a built-in, pure-Rust HTML extractor takes over. Set{" "}
+                  <code className="docs-inline-code">HOJA_DEFUDDLE=0</code> to
+                  always use the built-in path.
+                </li>
+                <li>
+                  <strong>EPUB books are unpacked defensively.</strong> Zip
+                  bombs, zip slip paths, XML entity tricks, and DRM-protected
+                  files are rejected before anything renders.
+                </li>
               </ul>
+              <Callout tone="note" tag="Sandbox">
+                Articles and EPUB books compile through a scratch directory with{" "}
+                <code className="docs-inline-code">--root</code>, page content
+                is never injected as raw Typst (
+                <code className="docs-inline-code">raw-typst: false</code>), and
+                math passes through a MiTeX guard.
+              </Callout>
               <Code
                 label="adjust the page"
                 code={`
@@ -474,6 +552,7 @@ hoja document.pdf        # then: f fit, m crop, p theme, c single page`}
                 code={`
 hoja notes.md --watch   # typst + cmarker + mitex, about 100 ms warm
 hoja paper.tex --watch  # tectonic
+hoja notes.typ --watch  # typst compile --root, reload on save
 hoja document.pdf --watch`}
               />
               <p className="docs-p">
@@ -483,8 +562,10 @@ hoja document.pdf --watch`}
                 Typst using <code className="docs-inline-code">cmarker</code>{" "}
                 and <code className="docs-inline-code">mitex</code>. TeX
                 compiles through{" "}
-                <code className="docs-inline-code">tectonic</code>. A local PDF
-                can also be watched and reloaded live.
+                <code className="docs-inline-code">tectonic</code>, Typst files
+                compile directly with{" "}
+                <code className="docs-inline-code">--root</code>, and a local
+                PDF can also be watched and reloaded live.
               </p>
               <div className="docs-table-wrap">
                 <table className="docs-table">
@@ -507,6 +588,11 @@ hoja document.pdf --watch`}
                       <td>incremental</td>
                     </tr>
                     <tr>
+                      <td>.typ</td>
+                      <td>typst compile --root</td>
+                      <td>on save</td>
+                    </tr>
+                    <tr>
                       <td>.pdf</td>
                       <td>none, reloads the file</td>
                       <td>immediate</td>
@@ -525,8 +611,81 @@ hoja document.pdf --watch`}
             </Section>
 
             <Section
+              id="citations"
+              kicker="05 · Citations"
+              title={
+                <>
+                  Follow citations <em>without leaving the stack.</em>
+                </>
+              }
+              lead="A paper cites another paper, and you want it open, not in a browser tab. Press the semicolon, pick a chip, and hoja adds the target to the same reading stack."
+            >
+              <Code
+                label="link hints"
+                code={`
+;          # label every visible link and arXiv:YYMM.NNNNN mention
+a          # open the labeled target in place
+A          # or Shift+Click / Alt+Click: fetch it in the background`}
+              />
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Chip</th>
+                      <th scope="col">Target</th>
+                      <th scope="col">Result</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>sky</td>
+                      <td>internal jump: page, outline entry, footnote</td>
+                      <td>jumps inside the current paper</td>
+                    </tr>
+                    <tr>
+                      <td>mint</td>
+                      <td>arXiv paper, PDF, or web article</td>
+                      <td>
+                        downloads in a background worker, then joins your stack
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>amber</td>
+                      <td>external web page</td>
+                      <td>opens in your browser</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <ul className="docs-list">
+                <li>
+                  Lowercase labels and clicks open the target directly.
+                  Uppercase labels, <Key>Shift</Key> + click, and <Key>Alt</Key>{" "}
+                  + click fetch in the background so the page you are reading
+                  keeps its frames.
+                </li>
+                <li>
+                  When a background fetch lands unseen, the chip flips to a{" "}
+                  <code className="docs-inline-code">1/2*</code> counter, the
+                  same marker the stack uses for documents you have not opened
+                  yet.
+                </li>
+                <li>
+                  <Key>Backspace</Key> walks the history back, within one
+                  document and across documents in the stack.
+                </li>
+              </ul>
+              <Callout tone="tip" tag="Plain text">
+                Citations written as plain text, like{" "}
+                <code className="docs-inline-code">arXiv:1706.03762</code>, get
+                a chip too. You do not need a PDF link annotation to jump from a
+                reference list.
+              </Callout>
+            </Section>
+
+            <Section
               id="handoff"
-              kicker="05 · Handoff"
+              kicker="06 · Handoff"
               title={
                 <>
                   Hand an equation to <em>your coding agent.</em>
@@ -576,7 +735,7 @@ hoja document.pdf --png -p 4 -o /tmp/page4.png --width 1800`}
 
             <Section
               id="annotations"
-              kicker="06 · Annotations"
+              kicker="07 · Annotations"
               title={
                 <>
                   Your notes and the agent&apos;s notes, <em>side by side.</em>
@@ -699,6 +858,23 @@ JSON`}
                   </tbody>
                 </table>
               </div>
+              <p className="docs-h3">Export a literature note</p>
+              <Code
+                label="obsidian export"
+                code={`
+hoja annot export paper.pdf --obsidian -o papers/attention.md
+hoja annot export --active --obsidian --include-agent -o lit-note.md
+hoja annot export paper.pdf --obsidian          # print the note to stdout`}
+              />
+              <p className="docs-p">
+                The note carries YAML frontmatter with the title, the document
+                key, and the export date. Quotes and notes group by page, and
+                text is escaped so brackets, pipes, and hashes stay literal in
+                Obsidian. <code className="docs-inline-code">-o</code> writes a
+                private <code className="docs-inline-code">0600</code> file
+                atomically and refuses to replace an existing note without{" "}
+                <code className="docs-inline-code">--force</code>.
+              </p>
               <Callout tone="warn" tag="Human layer">
                 The CLI rejects{" "}
                 <code className="docs-inline-code">--by human</code>. Only the
@@ -712,13 +888,13 @@ JSON`}
 
             <Section
               id="control-plane"
-              kicker="07 · Control"
+              kicker="08 · Control"
               title={
                 <>
                   One reader, many documents, <em>no stolen focus.</em>
                 </>
               }
-              lead="Every repo gets a stack. Any pane can push a document into the running reader, switch it, or read the visible page without moving it."
+              lead="Every repo gets a stack. Any pane can push a document into the running reader, switch it, search across all of it, or read the visible page without moving it."
             >
               <Code
                 label="rex plugin"
@@ -747,8 +923,19 @@ hoja ctl switch 2                    # 1-based index or title substring
 hoja ctl goto --page 7 --y 0.25
 hoja ctl peek --text                 # read the visible page without moving it
 hoja ctl peek --png -o /tmp/visible.png
+hoja ctl search "scaled dot-product" # search every open document in the stack
+hoja ctl search "ablation" --limit 10 --json
 hoja ctl close 2`}
               />
+              <p className="docs-p">
+                <Key>F</Key> gives the human the same index inside the reader:{" "}
+                <Key>Enter</Key> jumps into a hit in another document and{" "}
+                <Key>Backspace</Key> returns. Agents get the JSON reply instead,
+                with document title, page, and snippet per hit, plus{" "}
+                <code className="docs-inline-code">truncated</code> and{" "}
+                <code className="docs-inline-code">searched_docs</code> when the
+                stack was too large for one control frame.
+              </p>
               <div className="docs-table-wrap">
                 <table className="docs-table">
                   <thead>
@@ -784,7 +971,7 @@ hoja ctl close 2`}
 
             <Section
               id="skills"
-              kicker="08 · Agents"
+              kicker="09 · Agents"
               title={
                 <>
                   Teach your coding agent <em>the whole surface.</em>
@@ -850,7 +1037,7 @@ hoja skills get rex`}
 
             <Section
               id="performance"
-              kicker="09 · Perf"
+              kicker="10 · Perf"
               title={
                 <>
                   100+ FPS scroll, <em>one texture.</em>
@@ -858,6 +1045,13 @@ hoja skills get rex`}
               }
               lead="No page re-rasterization while you scroll. Geometry moves instantly, rasters arrive from a bounded cache, and the active strip slides on the GPU."
             >
+              <p className="docs-p">
+                Held <Key>Space</Key>, <Key>PageDown</Key>, <Key>PageUp</Key>,{" "}
+                <Key>g</Key>, or <Key>G</Key> repeats inside a short burst are
+                deferred: hoja skips the intermediate PDFium renders and
+                rasterizes once when scrolling settles, so a fast pager does not
+                queue a page you already passed.
+              </p>
               <div className="docs-table-wrap">
                 <table className="docs-table">
                   <thead>
@@ -935,7 +1129,7 @@ hoja paper.pdf          # or press D inside the reader`}
 
             <Section
               id="controls"
-              kicker="10 · Keys"
+              kicker="11 · Keys"
               title={
                 <>
                   Complete controls <em>reference.</em>
@@ -981,7 +1175,10 @@ hoja paper.pdf          # or press D inside the reader`}
                     </tr>
                     <tr>
                       <td>Backspace</td>
-                      <td>Jump back after a link or outline entry</td>
+                      <td>
+                        Jump back after a link, outline entry, or cross-stack
+                        search hit, across documents too
+                      </td>
                     </tr>
                     <tr>
                       <td>[ / ] or H / L</td>
@@ -1029,6 +1226,13 @@ hoja paper.pdf          # or press D inside the reader`}
                       <td>Toggle continuous / single page</td>
                     </tr>
                     <tr>
+                      <td>S</td>
+                      <td>
+                        Toggle the side-by-side 2up spread (needs 160 columns,
+                        remembered per document)
+                      </td>
+                    </tr>
+                    <tr>
                       <td>x</td>
                       <td>Close the current document</td>
                     </tr>
@@ -1069,6 +1273,19 @@ hoja paper.pdf          # or press D inside the reader`}
                     <tr>
                       <td>o</td>
                       <td>Outline modal with live filter</td>
+                    </tr>
+                    <tr>
+                      <td>F</td>
+                      <td>
+                        Search every open document in the stack, Enter to jump
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>;</td>
+                      <td>
+                        Label links and arXiv mentions: a-z opens, A-Z fetches
+                        in the background
+                      </td>
                     </tr>
                     <tr>
                       <td>Esc</td>
@@ -1198,7 +1415,7 @@ hoja paper.pdf          # or press D inside the reader`}
 
             <Section
               id="cli"
-              kicker="11 · CLI"
+              kicker="12 · CLI"
               title={
                 <>
                   Flag surface <em>and exit codes.</em>
@@ -1218,8 +1435,8 @@ hoja paper.pdf          # or press D inside the reader`}
                     <tr>
                       <td>[SOURCE]...</td>
                       <td>
-                        PDF path, http(s) PDF URL, arXiv ID or URL, .tex file,
-                        or .md file
+                        PDF path, http(s) PDF or article URL, arXiv ID or URL,
+                        .typ, .epub, .tex, or .md file
                       </td>
                     </tr>
                     <tr>
@@ -1230,7 +1447,9 @@ hoja paper.pdf          # or press D inside the reader`}
                     </tr>
                     <tr>
                       <td>-w, --watch</td>
-                      <td>Watch a local .tex, .md, or .pdf and reload live</td>
+                      <td>
+                        Watch a local .tex, .md, .typ, or .pdf and reload live
+                      </td>
                     </tr>
                     <tr>
                       <td>--password &lt;PASS&gt;</td>
@@ -1293,7 +1512,8 @@ hoja paper.pdf          # or press D inside the reader`}
                       <td>1</td>
                       <td>
                         Runtime error: bad color or style, missing pdfium,
-                        unreadable file, reader rejected the request, no source
+                        unreadable file, invalid HOJA_DATA_DIR, reader rejected
+                        the request, no source
                       </td>
                     </tr>
                     <tr>
@@ -1353,6 +1573,10 @@ hoja paper.pdf          # or press D inside the reader`}
                       <td>clear</td>
                       <td>--by &lt;slug&gt; or --by agent, --batch</td>
                     </tr>
+                    <tr>
+                      <td>export</td>
+                      <td>--obsidian, -o, --include-agent, --force, --json</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -1402,6 +1626,10 @@ hoja paper.pdf          # or press D inside the reader`}
                       <td>peek</td>
                       <td>--text or --png -o &lt;PATH&gt;</td>
                     </tr>
+                    <tr>
+                      <td>search</td>
+                      <td>QUERY, --limit (1 to 200), --json</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -1409,7 +1637,7 @@ hoja paper.pdf          # or press D inside the reader`}
 
             <Section
               id="storage"
-              kicker="12 · Trust"
+              kicker="13 · Trust"
               title={
                 <>
                   Storage, privacy, <em>and file security.</em>
@@ -1438,6 +1666,11 @@ hoja paper.pdf          # or press D inside the reader`}
                       <td>~/.cache/hoja</td>
                     </tr>
                     <tr>
+                      <td>Web articles and EPUB</td>
+                      <td>~/Library/Caches/hoja/url, epub</td>
+                      <td>~/.cache/hoja/url, epub</td>
+                    </tr>
+                    <tr>
                       <td>Handoff bundles</td>
                       <td>~/Library/Caches/hoja/handoff</td>
                       <td>~/.cache/hoja/handoff</td>
@@ -1450,6 +1683,16 @@ hoja paper.pdf          # or press D inside the reader`}
                   </tbody>
                 </table>
               </div>
+              <Code
+                label="portable data dir"
+                code={`
+export HOJA_DATA_DIR=/Users/you/hoja-data   # absolute, no ~, mode 0700
+
+/Users/you/hoja-data/annotations/   # layers and exports
+/Users/you/hoja-data/state/         # reading position and view state
+/Users/you/hoja-data/stacks/        # per-repo stacks and history
+# sockets stay in the cache, because socket paths are length limited`}
+              />
               <ul className="docs-list">
                 <li>
                   <strong>Private by default.</strong> Annotation JSON, exports,
@@ -1483,6 +1726,16 @@ hoja paper.pdf          # or press D inside the reader`}
                   blocked before anything executes.
                 </li>
                 <li>
+                  <strong>Portable data dir.</strong>{" "}
+                  <code className="docs-inline-code">HOJA_DATA_DIR</code> takes
+                  an absolute path only, rejects{" "}
+                  <code className="docs-inline-code">~</code> and{" "}
+                  <code className="docs-inline-code">..</code>, creates the tree
+                  with mode <code className="docs-inline-code">0700</code>, and
+                  refuses a directory you do not own or one that is group or
+                  world writable.
+                </li>
+                <li>
                   <strong>Read-only toward your files.</strong> hoja never
                   rewrites the PDFs you open. Highlights, notes, and exports are
                   separate files in the annotation directory.
@@ -1512,7 +1765,7 @@ hoja paper.pdf          # or press D inside the reader`}
             <a href="/llms.txt">llms.txt</a>
             <a href="/llms-full.txt">llms-full.txt</a>
           </div>
-          <span>hoja v0.2.0 · MIT · Built at Crafter Station</span>
+          <span>hoja v0.2.1 · MIT · Built at Crafter Station</span>
         </footer>
       </div>
     </main>

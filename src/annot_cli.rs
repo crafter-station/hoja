@@ -1,7 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use std::fs;
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -273,6 +273,27 @@ pub enum AnnotAction {
         #[arg(long, help = "Machine readable output")]
         json: bool,
     },
+    #[command(about = "Export annotations as an Obsidian friendly markdown note")]
+    Export {
+        #[arg(value_name = "TARGET", help = "PDF path, arXiv ID, or URL")]
+        target: Option<String>,
+        #[arg(long, help = "Target the active document in the live reader")]
+        active: bool,
+        #[arg(long, help = "Include Obsidian YAML frontmatter")]
+        obsidian: bool,
+        #[arg(
+            short = 'o',
+            long,
+            help = "Write markdown output to a private file (0600)"
+        )]
+        output: Option<PathBuf>,
+        #[arg(long, help = "Include agent annotation layers in the export")]
+        include_agent: bool,
+        #[arg(long, help = "Overwrite an existing regular file at --output")]
+        force: bool,
+        #[arg(long, help = "Emit JSON metadata summary")]
+        json: bool,
+    },
 }
 
 pub fn run(action: AnnotAction) -> Result<()> {
@@ -369,6 +390,23 @@ pub fn run(action: AnnotAction) -> Result<()> {
             batch,
             json,
         } => run_clear(target.as_deref(), active, &by, batch.as_deref(), json),
+        AnnotAction::Export {
+            target,
+            active,
+            obsidian,
+            output,
+            include_agent,
+            force,
+            json,
+        } => run_export(ExportRequest {
+            target,
+            active,
+            obsidian,
+            output,
+            include_agent,
+            force,
+            json,
+        }),
     }
 }
 
@@ -2027,6 +2065,117 @@ fn run_clear(
     Ok(())
 }
 
+struct ExportRequest {
+    target: Option<String>,
+    active: bool,
+    obsidian: bool,
+    output: Option<PathBuf>,
+    include_agent: bool,
+    force: bool,
+    json: bool,
+}
+
+fn run_export(req: ExportRequest) -> Result<()> {
+    let ctx = Ctx::from_env()?;
+    let targets = resolve_targets(
+        ResolveSpec {
+            target: req.target.as_deref(),
+            active: req.active,
+            stack: false,
+        },
+        ctx.run_dir.as_deref(),
+        &cwd(),
+        req.json,
+    )?;
+    let target = targets
+        .into_iter()
+        .next()
+        .ok_or_else(|| error_exit(req.json, "no document to export"))?;
+    let (markdown, count) = export_markdown(&ctx, &target, req.obsidian, req.include_agent);
+
+    if let Some(path) = req.output.as_deref() {
+        let written = write_export(&markdown, path, req.force, req.json)?;
+        if req.json {
+            let payload = serde_json::json!({
+                "ok": true,
+                "path": written.to_string_lossy(),
+                "state_key": target.state_key,
+                "annotations": count,
+                "bytes": markdown.len(),
+            });
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+        } else {
+            println!(
+                "exported {count} annotations to {}",
+                term_text::sanitize(&written.to_string_lossy(), 400)
+            );
+        }
+        return Ok(());
+    }
+
+    if req.json {
+        let payload = serde_json::json!({
+            "state_key": target.state_key,
+            "title": target.display_title,
+            "annotations": count,
+            "markdown": markdown,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+
+    let mut out = std::io::stdout();
+    if out.is_terminal() {
+        write!(out, "{}", term_text::sanitize_multiline(&markdown))?;
+    } else {
+        write!(out, "{markdown}")?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
+fn export_markdown(
+    ctx: &Ctx,
+    target: &TargetDoc,
+    obsidian: bool,
+    include_agent: bool,
+) -> (String, usize) {
+    let (human, agents, warnings) = annotations::load_all_layers(&ctx.annot_dir, &target.state_key);
+    for warning in warnings {
+        eprintln!("warning: {}", term_text::sanitize(&warning, 200));
+    }
+    let agent_items: usize = agents.iter().map(|(_, store)| store.items.len()).sum();
+    let count = human.items.len() + if include_agent { agent_items } else { 0 };
+    let created_ymd = annotations::utc_ymd(shelf::now_ms());
+    let title = if !target.display_title.trim().is_empty() {
+        target.display_title.clone()
+    } else if !human.title.trim().is_empty() {
+        human.title.clone()
+    } else {
+        target.state_key.clone()
+    };
+    let markdown = annotations::to_obsidian_markdown(
+        &annotations::ExportMeta {
+            title: &title,
+            state_key: &target.state_key,
+            created_ymd: &created_ymd,
+        },
+        &human,
+        &agents,
+        &annotations::ExportOptions {
+            obsidian,
+            include_agent,
+        },
+    );
+    (markdown, count)
+}
+
+fn write_export(markdown: &str, path: &Path, force: bool, json: bool) -> Result<PathBuf> {
+    let written = crate::paths::write_private_file(path, markdown.as_bytes(), force)
+        .map_err(|err| error_exit(json, format!("{err:#}")))?;
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2432,6 +2581,103 @@ mod tests {
                 .len(),
             1
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn seed_export_layers(ctx: &Ctx, state_key: &str) {
+        let rect = NormRect::new_clamped(0.1, 0.1, 0.5, 0.2).expect("rect");
+        annotations::transact_layer(&ctx.annot_dir, state_key, HUMAN_LAYER, |store| {
+            store.add_styled(
+                0,
+                AnnotKind::Highlight,
+                AnnotStyle::Highlight,
+                HighlightColor::Amber,
+                rect,
+                vec![],
+                "human quote",
+                "",
+                HUMAN_LAYER,
+                None,
+                1,
+            );
+            Ok(())
+        })
+        .expect("human layer");
+        annotations::transact_layer(&ctx.annot_dir, state_key, "fx", |store| {
+            store.add_styled(
+                0,
+                AnnotKind::Note,
+                AnnotStyle::Highlight,
+                HighlightColor::Sky,
+                rect,
+                vec![],
+                "agent quote",
+                "agent note",
+                "fx",
+                Some("batch-x"),
+                2,
+            );
+            Ok(())
+        })
+        .expect("agent layer");
+    }
+
+    #[test]
+    fn cli_export_includes_agent_layers_only_on_request() {
+        let dir = temp_dir("export-layers");
+        let ctx = ctx_for(&dir);
+        let target = TargetDoc {
+            state_key: "export-layers".to_string(),
+            display_title: "Export Layers".to_string(),
+            pdf_path: None,
+        };
+        seed_export_layers(&ctx, &target.state_key);
+
+        let (human_only, count) = export_markdown(&ctx, &target, true, false);
+        assert_eq!(count, 1);
+        assert!(human_only.contains("human quote"), "{human_only}");
+        assert!(!human_only.contains("agent note"), "{human_only}");
+        assert!(human_only.starts_with("---\ntype: literature-note\n"));
+
+        let (with_agent, count) = export_markdown(&ctx, &target, false, true);
+        assert_eq!(count, 2);
+        assert!(with_agent.contains("agent note"), "{with_agent}");
+        assert!(!with_agent.contains("type: literature-note"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_export_writes_private_file_and_refuses_unsafe_targets() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("export-file");
+        let out = dir.join("note.md");
+        write_export("# note\n", &out, false, true).expect("write export");
+        let mode = fs::metadata(&out)
+            .expect("export meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(fs::read_to_string(&out).expect("read export"), "# note\n");
+
+        let err = write_export("# other\n", &out, false, true).expect_err("no overwrite");
+        assert!(format!("{err:#}").contains("--force"), "{err:#}");
+        assert_eq!(fs::read_to_string(&out).expect("read export"), "# note\n");
+
+        write_export("# other\n", &out, true, true).expect("forced overwrite");
+        assert_eq!(fs::read_to_string(&out).expect("read export"), "# other\n");
+
+        let decoy = dir.join("decoy.md");
+        fs::write(&decoy, b"decoy").expect("decoy");
+        let link = dir.join("link.md");
+        std::os::unix::fs::symlink(&decoy, &link).expect("symlink");
+        let err = write_export("# linked\n", &link, true, true).expect_err("no symlink write");
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+        assert_eq!(fs::read(&decoy).expect("decoy read"), b"decoy");
 
         let _ = fs::remove_dir_all(&dir);
     }

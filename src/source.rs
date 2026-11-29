@@ -6,9 +6,46 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
-use crate::compile::{SourceKind, compile_markdown, compile_tex};
+use crate::cancel::CancelToken;
+use crate::compile::{
+    SourceKind, compile_markdown_with_cancel, compile_tex_with_cancel, compile_typst_with_cancel,
+};
+use crate::web_article;
 
 pub const MAX_PDF_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_HTML_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResolveOptions<'a> {
+    pub quiet: bool,
+    pub cancel: Option<&'a CancelToken>,
+}
+
+impl<'a> ResolveOptions<'a> {
+    pub fn cli() -> Self {
+        Self {
+            quiet: false,
+            cancel: None,
+        }
+    }
+
+    pub fn tui(cancel: &'a CancelToken) -> Self {
+        Self {
+            quiet: true,
+            cancel: Some(cancel),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Fetched {
+    Pdf,
+    Html {
+        body: Vec<u8>,
+        final_url: String,
+        content_type: Option<String>,
+    },
+}
 
 #[derive(Debug, Clone)]
 pub struct ResolvedSource {
@@ -217,6 +254,12 @@ fn resolve_location(base: &str, location: &str) -> Result<String> {
     if location.is_empty() {
         bail!("redirect had an empty Location header");
     }
+    if location
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        bail!("redirect Location header contains invalid characters");
+    }
     let lower = location.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return Ok(location.to_string());
@@ -231,38 +274,71 @@ fn resolve_location(base: &str, location: &str) -> Result<String> {
         bail!("cannot resolve redirect against {}", redact_url(base));
     };
     let scheme = &base[..scheme_len - 3];
-    if let Some(rest) = location.strip_prefix("//") {
-        return Ok(format!("{scheme}://{rest}"));
+    if location.starts_with("//") {
+        return Ok(format!("{scheme}:{location}"));
     }
 
     let rest = &base[scheme_len..];
-    let origin_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let origin = &base[..scheme_len + origin_end];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let origin = &base[..scheme_len + authority_end];
+    let tail = &rest[authority_end..];
+
     if location.starts_with('/') {
         return Ok(format!("{origin}{location}"));
     }
     if location.starts_with('#') {
-        return Ok(base.to_string());
+        return Ok(format!("{}{location}", strip_fragment(base)));
     }
-
-    let path_start = scheme_len + origin_end;
     if location.starts_with('?') {
-        let path_end = base[path_start..]
-            .find('#')
-            .map(|idx| path_start + idx)
-            .unwrap_or(base.len());
-        return Ok(format!("{}{}", &base[..path_end], location));
+        let path = split_path_suffix(tail).0;
+        let path = if path.is_empty() { "/" } else { path };
+        return Ok(format!("{origin}{path}{location}"));
     }
 
-    let path_end = base[path_start..]
-        .find(['?', '#'])
-        .map(|idx| path_start + idx)
-        .unwrap_or(base.len());
-    let dir_end = base[path_start..path_end]
-        .rfind('/')
-        .map(|idx| path_start + idx + 1)
-        .unwrap_or(path_start + 1);
-    Ok(format!("{}{}", &base[..dir_end], location))
+    let base_path = split_path_suffix(tail).0;
+    let dir = match base_path.rfind('/') {
+        Some(idx) => &base_path[..=idx],
+        None => "/",
+    };
+    let (location_path, suffix) = split_path_suffix(location);
+    let resolved = normalize_redirect_path(&format!("{dir}{location_path}"));
+    Ok(format!("{origin}{resolved}{suffix}"))
+}
+
+fn split_path_suffix(value: &str) -> (&str, &str) {
+    match value.find(['?', '#']) {
+        Some(idx) => (&value[..idx], &value[idx..]),
+        None => (value, ""),
+    }
+}
+
+fn normalize_redirect_path(path: &str) -> String {
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    let mut segments: Vec<&str> = Vec::new();
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    let last_idx = parts.len().saturating_sub(1);
+    for (idx, &segment) in parts.iter().enumerate() {
+        match segment {
+            "." => {}
+            ".." => {
+                segments.pop();
+            }
+            "" if idx == last_idx => {}
+            other => segments.push(other),
+        }
+    }
+    if segments.is_empty() {
+        return "/".to_string();
+    }
+    let mut out = String::with_capacity(path.len() + 1);
+    for segment in &segments {
+        out.push('/');
+        out.push_str(segment);
+    }
+    if path.ends_with('/') || path.ends_with("/.") || path.ends_with("/..") {
+        out.push('/');
+    }
+    out
 }
 
 fn error_detail(url: &str, err: &impl std::fmt::Display) -> String {
@@ -301,7 +377,81 @@ fn create_private_tmp(dest: &Path) -> Result<(File, PathBuf)> {
     )
 }
 
+#[allow(dead_code)]
 pub fn download_pdf(url: &str, dest: &Path, max_bytes: u64) -> Result<()> {
+    match fetch_remote(url, dest, max_bytes, 0, None)? {
+        Fetched::Pdf => Ok(()),
+        Fetched::Html { .. } => {
+            bail!("returned an HTML page, not a PDF (login wall or landing page?)")
+        }
+    }
+}
+
+fn fetch_error(current: &str, err: &impl std::fmt::Display) -> anyhow::Error {
+    anyhow!(
+        "failed to fetch {}: {}",
+        redact_url(current),
+        error_detail(current, err)
+    )
+}
+
+fn is_html_content_type(content_type: &str) -> bool {
+    let lower = content_type.to_ascii_lowercase();
+    lower.starts_with("text/html") || lower.starts_with("application/xhtml+xml")
+}
+
+fn looks_like_html(head: &[u8]) -> bool {
+    let start = head
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(head.len());
+    let trimmed = &head[start..];
+    if trimmed.starts_with(b"%PDF-") {
+        return false;
+    }
+    let window = &trimmed[..trimmed.len().min(512)];
+    let prefix = String::from_utf8_lossy(window)
+        .trim_start()
+        .to_ascii_lowercase();
+    ["<!doctype html", "<html", "<head", "<body"]
+        .iter()
+        .any(|marker| prefix.starts_with(marker))
+}
+
+fn is_html_response(head: &[u8], content_type: Option<&str>) -> bool {
+    content_type.is_some_and(is_html_content_type) || looks_like_html(head)
+}
+
+fn next_hop(current: &str, seen_https: &mut bool, location: &str) -> Result<String> {
+    let next = resolve_location(current, location)?;
+    validate_remote_url(&next)?;
+    check_redirect(*seen_https, &next)?;
+    *seen_https |= next.to_ascii_lowercase().starts_with("https://");
+    Ok(next)
+}
+
+fn ureq_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .https_only(false)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(300)))
+        .user_agent(concat!("hoja/", env!("CARGO_PKG_VERSION")))
+        .http_status_as_error(false)
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+pub fn fetch_remote(
+    url: &str,
+    pdf_dest: &Path,
+    max_pdf: u64,
+    max_html: u64,
+    cancel: Option<&CancelToken>,
+) -> Result<Fetched> {
+    if let Some(token) = cancel {
+        token.check()?;
+    }
     validate_remote_url(url)?;
 
     let mut current = url.trim().to_string();
@@ -312,24 +462,17 @@ pub fn download_pdf(url: &str, dest: &Path, max_bytes: u64) -> Result<()> {
     // intranet PDFs work. Redirects are followed by hand so an HTTPS->HTTP
     // downgrade is always refused.
     let mut resp = loop {
+        if let Some(token) = cancel {
+            token.check()?;
+        }
         validate_remote_url(&current)?;
-        let config = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .https_only(false)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(300)))
-            .user_agent(concat!("hoja/", env!("CARGO_PKG_VERSION")))
-            .http_status_as_error(false)
-            .build();
-        let agent = ureq::Agent::new_with_config(config);
+        let agent = ureq_agent();
 
-        let resp = agent.get(&current).call().map_err(|err| {
-            anyhow!(
-                "failed to fetch {}: {}",
-                redact_url(&current),
-                error_detail(&current, &err)
-            )
-        })?;
+        let mut request = agent.get(&current);
+        if max_html > 0 {
+            request = request.header("accept", "application/pdf, text/html;q=0.9, */*;q=0.1");
+        }
+        let resp = request.call().map_err(|err| fetch_error(&current, &err))?;
         let status = resp.status().as_u16();
         if !matches!(status, 301 | 302 | 303 | 307 | 308) {
             break resp;
@@ -350,11 +493,7 @@ pub fn download_pdf(url: &str, dest: &Path, max_bytes: u64) -> Result<()> {
                 redact_url(&current)
             );
         };
-        let next = resolve_location(&current, &location)?;
-        validate_remote_url(&next)?;
-        check_redirect(seen_https, &next)?;
-        seen_https |= next.to_ascii_lowercase().starts_with("https://");
-        current = next;
+        current = next_hop(&current, &mut seen_https, &location)?;
     };
 
     let status = resp.status().as_u16();
@@ -362,11 +501,220 @@ pub fn download_pdf(url: &str, dest: &Path, max_bytes: u64) -> Result<()> {
         bail!("failed to fetch {}: HTTP {status}", redact_url(&current));
     }
 
-    if let Some(len) = resp
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let declared = resp
         .headers()
         .get("content-length")
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+
+    let ceiling = max_pdf.max(max_html);
+    if let Some(len) = declared
+        && len > ceiling
+    {
+        bail!(
+            "{} is {len} bytes, which exceeds the {ceiling}-byte limit",
+            redact_url(&current)
+        );
+    }
+
+    let mut reader = resp
+        .body_mut()
+        .with_config()
+        .limit(ceiling.saturating_add(1))
+        .reader();
+    let mut head = vec![0u8; 1024];
+    let mut head_len = 0usize;
+    while head_len < head.len() {
+        if let Some(token) = cancel {
+            token.check()?;
+        }
+        let n = reader
+            .read(&mut head[head_len..])
+            .map_err(|err| fetch_error(&current, &err))?;
+        if n == 0 {
+            break;
+        }
+        head_len += n;
+    }
+    let head = &head[..head_len];
+
+    if is_html_response(head, content_type.as_deref()) {
+        if max_html == 0 {
+            bail!("returned an HTML page, not a PDF (login wall or landing page?)");
+        }
+        if let Some(len) = declared
+            && len > max_html
+        {
+            bail!(
+                "HTML is {len} bytes, which exceeds the {max_html}-byte limit for {}",
+                redact_url(&current)
+            );
+        }
+        let mut body = Vec::with_capacity(head_len.min(max_html.min(1 << 20) as usize));
+        body.extend_from_slice(head);
+        if body.len() as u64 > max_html {
+            bail!(
+                "HTML exceeds the {max_html}-byte limit for {}",
+                redact_url(&current)
+            );
+        }
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            if let Some(token) = cancel {
+                token.check()?;
+            }
+            let n = reader
+                .read(&mut buf)
+                .map_err(|err| fetch_error(&current, &err))?;
+            if n == 0 {
+                break;
+            }
+            if body.len() as u64 + n as u64 > max_html {
+                bail!(
+                    "HTML exceeds the {max_html}-byte limit for {}",
+                    redact_url(&current)
+                );
+            }
+            body.extend_from_slice(&buf[..n]);
+        }
+        return Ok(Fetched::Html {
+            body,
+            final_url: current,
+            content_type,
+        });
+    }
+
+    check_pdf_magic(head)
+        .with_context(|| format!("{} does not look like a PDF", redact_url(&current)))?;
+
+    if let Some(parent) = pdf_dest.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let (mut out, tmp) = create_private_tmp(pdf_dest)?;
+
+    let result = (|| -> Result<()> {
+        out.write_all(head)?;
+        let mut total = head_len as u64;
+        if total > max_pdf {
+            bail!("{} exceeds the {max_pdf}-byte limit", redact_url(&current));
+        }
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            if let Some(token) = cancel {
+                token.check()?;
+            }
+            let n = reader
+                .read(&mut buf)
+                .map_err(|err| fetch_error(&current, &err))?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > max_pdf {
+                bail!("{} exceeds the {max_pdf}-byte limit", redact_url(&current));
+            }
+            out.write_all(&buf[..n])?;
+        }
+        out.sync_all()?;
+        fs::rename(&tmp, pdf_dest)
+            .with_context(|| format!("failed to move download into {}", pdf_dest.display()))?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(Fetched::Pdf)
+}
+
+fn ureq_image_agent(timeout: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .https_only(false)
+        .timeout_connect(Some(timeout.min(Duration::from_secs(5))))
+        .timeout_global(Some(timeout))
+        .user_agent(concat!("hoja/", env!("CARGO_PKG_VERSION")))
+        .http_status_as_error(false)
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+/// Fetches a small remote resource (an article image) fully into memory.
+///
+/// Same rules as [`fetch_remote`]: userinfo and malformed hosts are refused,
+/// redirects are followed by hand with no HTTPS->HTTP downgrade, and the body
+/// is capped while streaming so a hostile CDN cannot exhaust memory.
+pub fn fetch_remote_bytes(
+    url: &str,
+    max_bytes: u64,
+    timeout: Duration,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<u8>> {
+    if let Some(token) = cancel {
+        token.check()?;
+    }
+    validate_remote_url(url)?;
+
+    let mut current = url.trim().to_string();
+    let mut seen_https = current.to_ascii_lowercase().starts_with("https://");
+    let mut hops = 0usize;
+
+    let mut resp = loop {
+        if let Some(token) = cancel {
+            token.check()?;
+        }
+        validate_remote_url(&current)?;
+        let agent = ureq_image_agent(timeout);
+        let resp = agent
+            .get(&current)
+            .header(
+                "accept",
+                "image/png, image/jpeg, image/gif, image/webp;q=0.9, image/*;q=0.5, */*;q=0.1",
+            )
+            .call()
+            .map_err(|err| fetch_error(&current, &err))?;
+        let status = resp.status().as_u16();
+        if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            break resp;
+        }
+
+        hops += 1;
+        if hops > MAX_REDIRECT_HOPS {
+            bail!("too many redirects fetching {}", redact_url(url));
+        }
+        let Some(location) = resp
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.trim().to_string())
+        else {
+            bail!(
+                "redirect without a Location header from {}",
+                redact_url(&current)
+            );
+        };
+        current = next_hop(&current, &mut seen_https, &location)?;
+    };
+
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        bail!("failed to fetch {}: HTTP {status}", redact_url(&current));
+    }
+
+    let declared = resp
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    if let Some(len) = declared
         && len > max_bytes
     {
         bail!(
@@ -375,72 +723,32 @@ pub fn download_pdf(url: &str, dest: &Path, max_bytes: u64) -> Result<()> {
         );
     }
 
-    let mut reader = resp.body_mut().with_config().limit(max_bytes + 1).reader();
-    let mut head = vec![0u8; 1024];
-    let mut head_len = 0usize;
-    while head_len < head.len() {
-        let n = reader.read(&mut head[head_len..]).map_err(|err| {
-            anyhow!(
-                "failed to fetch {}: {}",
-                redact_url(&current),
-                error_detail(&current, &err)
-            )
-        })?;
+    let mut reader = resp
+        .body_mut()
+        .with_config()
+        .limit(max_bytes.saturating_add(1))
+        .reader();
+    let mut body = Vec::with_capacity(declared.unwrap_or(0).min(max_bytes).min(1 << 20) as usize);
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if let Some(token) = cancel {
+            token.check()?;
+        }
+        let n = reader
+            .read(&mut buf)
+            .map_err(|err| fetch_error(&current, &err))?;
         if n == 0 {
             break;
         }
-        head_len += n;
-    }
-    check_pdf_magic(&head[..head_len])
-        .with_context(|| format!("{} does not look like a PDF", redact_url(&current)))?;
-
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    let (mut out, tmp) = create_private_tmp(dest)?;
-
-    let result = (|| -> Result<()> {
-        out.write_all(&head[..head_len])?;
-        let mut total = head_len as u64;
-        if total > max_bytes {
+        if body.len() as u64 + n as u64 > max_bytes {
             bail!(
                 "{} exceeds the {max_bytes}-byte limit",
                 redact_url(&current)
             );
         }
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = reader.read(&mut buf).map_err(|err| {
-                anyhow!(
-                    "failed to fetch {}: {}",
-                    redact_url(&current),
-                    error_detail(&current, &err)
-                )
-            })?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            if total > max_bytes {
-                bail!(
-                    "{} exceeds the {max_bytes}-byte limit",
-                    redact_url(&current)
-                );
-            }
-            out.write_all(&buf[..n])?;
-        }
-        out.sync_all()?;
-        fs::rename(&tmp, dest)
-            .with_context(|| format!("failed to move download into {}", dest.display()))?;
-        Ok(())
-    })();
-
-    if let Err(err) = result {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
+        body.extend_from_slice(&buf[..n]);
     }
-    Ok(())
+    Ok(body)
 }
 
 pub fn arxiv_cache_dir() -> Result<PathBuf> {
@@ -460,18 +768,51 @@ fn cached_pdf_is_valid(path: &Path) -> bool {
     check_pdf_magic(&head[..n]).is_ok()
 }
 
-fn fetch_if_needed(url: &str, cached: &Path) -> Result<()> {
-    if cached_pdf_is_valid(cached) {
-        return Ok(());
+fn progress(message: &str, opts: &ResolveOptions<'_>) {
+    if opts.quiet {
+        return;
     }
-    eprint!("fetching {} ... ", redact_url(url));
+    eprint!("{message}");
     let _ = io::stderr().flush();
-    download_pdf(url, cached, MAX_PDF_BYTES)?;
-    eprintln!("ok");
-    Ok(())
+}
+
+fn progress_ok(opts: &ResolveOptions<'_>) {
+    if !opts.quiet {
+        eprintln!("ok");
+    }
+}
+
+fn fetch_if_needed(
+    url: &str,
+    cached: &Path,
+    max_html: u64,
+    opts: &ResolveOptions<'_>,
+) -> Result<Fetched> {
+    if let Some(token) = opts.cancel {
+        token.check()?;
+    }
+    if cached_pdf_is_valid(cached) {
+        return Ok(Fetched::Pdf);
+    }
+    progress(&format!("fetching {} ... ", redact_url(url)), opts);
+    match fetch_remote(url, cached, MAX_PDF_BYTES, max_html, opts.cancel)? {
+        Fetched::Pdf => {
+            progress_ok(opts);
+            Ok(Fetched::Pdf)
+        }
+        fetched @ Fetched::Html { .. } => Ok(fetched),
+    }
 }
 
 pub fn resolve_source(input: &str) -> Result<ResolvedSource> {
+    resolve_source_with(input, &ResolveOptions::cli())
+}
+
+pub fn resolve_source_with(input: &str, opts: &ResolveOptions<'_>) -> Result<ResolvedSource> {
+    if let Some(token) = opts.cancel {
+        token.check()?;
+    }
+
     let path = PathBuf::from(input);
     if path.is_file() {
         let canonical = fs::canonicalize(&path).unwrap_or(path);
@@ -489,10 +830,12 @@ pub fn resolve_source(input: &str) -> Result<ResolvedSource> {
 
         return match ext.as_str() {
             "tex" => {
-                eprint!("compiling {} with tectonic ... ", display_title);
-                let _ = io::stderr().flush();
-                let pdf = compile_tex(&canonical)?;
-                eprintln!("ok");
+                progress(
+                    &format!("compiling {display_title} with tectonic ... "),
+                    opts,
+                );
+                let pdf = compile_tex_with_cancel(&canonical, opts.cancel)?;
+                progress_ok(opts);
                 Ok(ResolvedSource {
                     pdf_path: pdf,
                     watch_path: Some(canonical),
@@ -502,15 +845,38 @@ pub fn resolve_source(input: &str) -> Result<ResolvedSource> {
                 })
             }
             "md" | "markdown" => {
-                eprint!("compiling {} with typst ... ", display_title);
-                let _ = io::stderr().flush();
-                let pdf = compile_markdown(&canonical)?;
-                eprintln!("ok");
+                progress(&format!("compiling {display_title} with typst ... "), opts);
+                let pdf = compile_markdown_with_cancel(&canonical, opts.cancel)?;
+                progress_ok(opts);
                 Ok(ResolvedSource {
                     pdf_path: pdf,
                     watch_path: Some(canonical),
                     kind: SourceKind::Markdown,
                     display_title,
+                    state_key,
+                })
+            }
+            "typ" => {
+                progress(&format!("compiling {display_title} with typst ... "), opts);
+                let pdf = compile_typst_with_cancel(&canonical, opts.cancel)?;
+                progress_ok(opts);
+                Ok(ResolvedSource {
+                    pdf_path: pdf,
+                    watch_path: Some(canonical),
+                    kind: SourceKind::Typst,
+                    display_title,
+                    state_key,
+                })
+            }
+            "epub" => {
+                progress(&format!("converting {display_title} to PDF ... "), opts);
+                let outcome = web_article::epub_to_pdf(&canonical, opts.cancel)?;
+                progress_ok(opts);
+                Ok(ResolvedSource {
+                    pdf_path: outcome.pdf_path,
+                    watch_path: None,
+                    kind: SourceKind::Pdf,
+                    display_title: outcome.title,
                     state_key,
                 })
             }
@@ -529,7 +895,7 @@ pub fn resolve_source(input: &str) -> Result<ResolvedSource> {
         fs::create_dir_all(&dir)?;
         let cached = dir.join(format!("{id}.pdf"));
         let url = format!("https://arxiv.org/pdf/{id}.pdf");
-        fetch_if_needed(&url, &cached)?;
+        fetch_if_needed(&url, &cached, 0, opts)?;
         return Ok(ResolvedSource {
             pdf_path: cached,
             watch_path: None,
@@ -544,15 +910,54 @@ pub fn resolve_source(input: &str) -> Result<ResolvedSource> {
         let without_fragment = strip_fragment(trimmed).to_string();
         let dir = url_cache_dir()?;
         fs::create_dir_all(&dir)?;
-        let cached = dir.join(format!("{}.pdf", url_cache_key(trimmed)));
-        fetch_if_needed(&without_fragment, &cached)?;
-        return Ok(ResolvedSource {
-            pdf_path: cached,
-            watch_path: None,
-            kind: SourceKind::Pdf,
-            display_title: url_display_title(trimmed),
-            state_key: format!("url:{without_fragment}"),
-        });
+        let dest = dir.join(format!("{}.pdf", url_cache_key(trimmed)));
+        let url_title = url_display_title(trimmed);
+
+        if cached_pdf_is_valid(&dest) {
+            let display_title = web_article::cached_article_title(&dest).unwrap_or(url_title);
+            return Ok(ResolvedSource {
+                pdf_path: dest,
+                watch_path: None,
+                kind: SourceKind::Pdf,
+                display_title,
+                state_key: format!("url:{without_fragment}"),
+            });
+        }
+
+        return match fetch_if_needed(&without_fragment, &dest, MAX_HTML_BYTES, opts)? {
+            Fetched::Pdf => Ok(ResolvedSource {
+                pdf_path: dest,
+                watch_path: None,
+                kind: SourceKind::Pdf,
+                display_title: url_title,
+                state_key: format!("url:{without_fragment}"),
+            }),
+            Fetched::Html {
+                body,
+                final_url,
+                content_type,
+            } => {
+                progress(
+                    &format!("converting {} to PDF ... ", redact_url(&final_url)),
+                    opts,
+                );
+                let outcome = web_article::article_from_html(
+                    &final_url,
+                    &body,
+                    content_type.as_deref(),
+                    &dest,
+                    opts.cancel,
+                )?;
+                progress_ok(opts);
+                Ok(ResolvedSource {
+                    pdf_path: outcome.pdf_path,
+                    watch_path: None,
+                    kind: SourceKind::Pdf,
+                    display_title: outcome.title,
+                    state_key: format!("url:{without_fragment}"),
+                })
+            }
+        };
     }
 
     bail!("file not found and not a valid arXiv ID or http(s) PDF URL")
@@ -898,6 +1303,51 @@ mod tests {
     }
 
     #[test]
+    fn resolves_host_only_and_query_redirects() {
+        assert_eq!(
+            resolve_location("https://example.com", "paper.pdf").unwrap(),
+            "https://example.com/paper.pdf"
+        );
+        assert_eq!(
+            resolve_location("https://example.com", "?v=2").unwrap(),
+            "https://example.com/?v=2"
+        );
+        assert_eq!(
+            resolve_location("https://example.com/dl?a=1", "?b=2").unwrap(),
+            "https://example.com/dl?b=2"
+        );
+        assert_eq!(
+            resolve_location("https://example.com/a/b/c.pdf", "../b.pdf").unwrap(),
+            "https://example.com/a/b.pdf"
+        );
+
+        let mut seen_https = true;
+        assert_eq!(
+            next_hop("https://example.com", &mut seen_https, "paper.pdf").unwrap(),
+            "https://example.com/paper.pdf"
+        );
+        assert!(seen_https);
+    }
+
+    #[test]
+    fn resolves_fragments_scheme_relative_and_rejects_junk() {
+        assert_eq!(
+            resolve_location("https://example.com/dir/paper.pdf#p1", "#p2").unwrap(),
+            "https://example.com/dir/paper.pdf#p2"
+        );
+        assert_eq!(
+            resolve_location("https://example.com/dl", "//cdn.example.com/p.pdf").unwrap(),
+            "https://cdn.example.com/p.pdf"
+        );
+        assert_eq!(
+            resolve_location("https://example.com/dl?v=1", "p.pdf?x=2#f").unwrap(),
+            "https://example.com/p.pdf?x=2#f"
+        );
+        assert!(resolve_location("https://example.com/dl", "/etc/passwd\nx").is_err());
+        assert!(resolve_location("file:///tmp/x", "y.pdf").is_err());
+    }
+
+    #[test]
     fn download_rejects_content_length_over_cap() {
         let (url, handle) = serve_once(
             "200 OK",
@@ -912,5 +1362,378 @@ mod tests {
         assert!(err.to_string().contains("exceeds"), "{err}");
         assert!(!dest.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_remote_bytes_streams_body_and_enforces_cap() {
+        let body = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+        let len = body.len();
+        let (url, handle) = serve_once(
+            "200 OK",
+            vec![
+                format!("Content-Length: {len}"),
+                "Content-Type: image/png".into(),
+            ],
+            body.clone(),
+        );
+        let got = fetch_remote_bytes(&url, 1024, Duration::from_secs(5), None).expect("image");
+        let _ = handle.join();
+        assert_eq!(got, body);
+
+        let (url, handle) = serve_once(
+            "200 OK",
+            vec![
+                format!("Content-Length: {len}"),
+                "Content-Type: image/png".into(),
+            ],
+            body.clone(),
+        );
+        let err = fetch_remote_bytes(&url, 4, Duration::from_secs(5), None)
+            .expect_err("content-length cap");
+        let _ = handle.join();
+        assert!(err.to_string().contains("exceeds"), "{err}");
+    }
+
+    #[test]
+    fn fetch_remote_bytes_refuses_bad_urls_and_pre_cancelled_tokens() {
+        for url in [
+            "file:///etc/passwd",
+            "http://user:pw@127.0.0.1/x.png",
+            "not-a-url",
+        ] {
+            let err = fetch_remote_bytes(url, 64, Duration::from_millis(50), None)
+                .expect_err("refused url");
+            assert!(!err.to_string().contains("pw@"), "{err}");
+        }
+        let token = CancelToken::new();
+        token.cancel();
+        let err = fetch_remote_bytes(
+            "http://127.0.0.1:1/x.png",
+            64,
+            Duration::from_secs(5),
+            Some(&token),
+        )
+        .expect_err("cancelled");
+        assert!(err.to_string().contains("cancelled"), "{err}");
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hoja-src-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    fn typst_available() -> bool {
+        std::process::Command::new("typst")
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok()
+    }
+
+    const ARTICLE_PARAGRAPH: &str = "Deep work is the ability to focus without distraction on a cognitively demanding task. It lets you master complicated information faster and produces results that are hard to replicate.";
+
+    fn html_article(title: &str) -> Vec<u8> {
+        format!(
+            "<!DOCTYPE html><html><head><title>{title}</title></head><body><article><h1>{title}</h1><p>{ARTICLE_PARAGRAPH}</p><p>{ARTICLE_PARAGRAPH}</p></article></body></html>"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn fetch_remote_returns_html_when_allowed() {
+        let body = html_article("Deep Work");
+        let len = body.len();
+        let (url, handle) = serve_once(
+            "200 OK",
+            vec![
+                format!("Content-Length: {len}"),
+                "Content-Type: text/html; charset=utf-8".into(),
+            ],
+            body.clone(),
+        );
+        let dir = temp_dir("fetch-html");
+        let dest = dir.join("article.pdf");
+        let fetched = fetch_remote(&url, &dest, MAX_PDF_BYTES, MAX_HTML_BYTES, None)
+            .expect("html fetch succeeds");
+        handle.join().expect("server");
+
+        match fetched {
+            Fetched::Html {
+                body: got,
+                final_url,
+                content_type,
+            } => {
+                assert_eq!(got, body);
+                assert_eq!(final_url, url);
+                let content_type = content_type.expect("content type");
+                assert!(content_type.starts_with("text/html"), "{content_type}");
+            }
+            Fetched::Pdf => panic!("expected an HTML body"),
+        }
+        assert!(!dest.exists(), "html fetch must not write a pdf");
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(|entry| entry.ok())
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_remote_returns_html_without_content_type() {
+        let body = html_article("Sniffed");
+        let (url, handle) = serve_once("200 OK", Vec::new(), body.clone());
+        let dir = temp_dir("fetch-sniff");
+        let dest = dir.join("article.pdf");
+        let fetched =
+            fetch_remote(&url, &dest, MAX_PDF_BYTES, MAX_HTML_BYTES, None).expect("sniffed html");
+        handle.join().expect("server");
+        match fetched {
+            Fetched::Html {
+                body: got,
+                content_type,
+                ..
+            } => {
+                assert_eq!(got, body);
+                assert!(content_type.is_none());
+            }
+            Fetched::Pdf => panic!("expected sniffed html"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_remote_rejects_oversized_html_without_content_length() {
+        let mut body = html_article("Too Big");
+        body.extend(std::iter::repeat_n(b'x', 8192));
+        let (url, handle) = serve_once("200 OK", vec!["Content-Type: text/html".into()], body);
+        let dir = temp_dir("fetch-html-cap");
+        let dest = dir.join("article.pdf");
+        let err =
+            fetch_remote(&url, &dest, MAX_PDF_BYTES, 2048, None).expect_err("html cap enforced");
+        handle.join().expect("server");
+        assert!(format!("{err:#}").contains("exceeds"), "{err:#}");
+        assert!(!dest.exists());
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(|entry| entry.ok())
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_remote_rejects_oversized_html_with_content_length() {
+        let mut body = html_article("Too Big");
+        body.extend(std::iter::repeat_n(b'x', 8192));
+        let len = body.len();
+        let (url, handle) = serve_once(
+            "200 OK",
+            vec![
+                format!("Content-Length: {len}"),
+                "Content-Type: application/xhtml+xml".into(),
+            ],
+            body,
+        );
+        let dir = temp_dir("fetch-html-clen");
+        let dest = dir.join("article.pdf");
+        let err = fetch_remote(&url, &dest, MAX_PDF_BYTES, 2048, None)
+            .expect_err("html content-length cap enforced");
+        drop(handle);
+        assert!(format!("{err:#}").contains("exceeds"), "{err:#}");
+        assert!(!dest.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_remote_follows_redirect_into_html() {
+        let body = html_article("Redirected");
+        let len = body.len();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = thread::spawn(move || {
+            for hop in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let response = if hop == 0 {
+                    "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /article\r\nContent-Length: 0\r\n\r\n".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {len}\r\n\r\n"
+                    )
+                };
+                let _ = stream.write_all(response.as_bytes());
+                if hop == 1 {
+                    let _ = stream.write_all(&body);
+                }
+                let _ = stream.flush();
+            }
+        });
+        let url = format!("http://{addr}/start");
+        let dir = temp_dir("fetch-redirect-html");
+        let dest = dir.join("article.pdf");
+        let fetched = fetch_remote(&url, &dest, MAX_PDF_BYTES, MAX_HTML_BYTES, None)
+            .expect("redirect into html");
+        handle.join().expect("server");
+        match fetched {
+            Fetched::Html { final_url, .. } => {
+                assert_eq!(final_url, format!("http://{addr}/article"));
+            }
+            Fetched::Pdf => panic!("expected html after redirect"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn html_branch_refuses_https_downgrade() {
+        let mut seen_https = true;
+        let err = next_hop(
+            "https://example.com/article",
+            &mut seen_https,
+            "http://example.com/article",
+        )
+        .expect_err("downgrade refused");
+        assert!(err.to_string().contains("downgrade"), "{err}");
+
+        let mut seen_https = false;
+        let hop = next_hop(
+            "http://example.com/article",
+            &mut seen_https,
+            "https://example.com/article",
+        )
+        .expect("upgrade allowed");
+        assert_eq!(hop, "https://example.com/article");
+        assert!(seen_https);
+    }
+
+    #[test]
+    fn fetch_remote_aborts_when_already_cancelled() {
+        let dir = temp_dir("fetch-cancel");
+        let dest = dir.join("article.pdf");
+        let token = CancelToken::new();
+        token.cancel();
+        let err = fetch_remote(
+            "http://127.0.0.1:1/article",
+            &dest,
+            MAX_PDF_BYTES,
+            MAX_HTML_BYTES,
+            Some(&token),
+        )
+        .expect_err("cancelled");
+        assert!(err.to_string().contains("cancelled"), "{err}");
+        assert!(!dest.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_source_with_converts_html_article_and_reuses_cache() {
+        if !typst_available() {
+            return;
+        }
+        let body = html_article("Deep Work Notes");
+        let len = body.len();
+        let (url, handle) = serve_once(
+            "200 OK",
+            vec![
+                format!("Content-Length: {len}"),
+                "Content-Type: text/html; charset=utf-8".into(),
+            ],
+            body,
+        );
+        let token = CancelToken::new();
+        let opts = ResolveOptions::tui(&token);
+        let resolved = resolve_source_with(&url, &opts).expect("resolve html article");
+        handle.join().expect("server");
+
+        assert_eq!(resolved.kind, SourceKind::Pdf);
+        assert!(resolved.watch_path.is_none());
+        assert_eq!(resolved.display_title, "Deep Work Notes");
+        assert!(resolved.state_key.starts_with("url:http://127.0.0.1"));
+        let bytes = fs::read(&resolved.pdf_path).expect("read pdf");
+        assert!(bytes.starts_with(b"%PDF-"), "not a pdf");
+
+        let meta = resolved.pdf_path.with_extension("meta.json");
+        let sidecar = fs::read_to_string(&meta).expect("sidecar");
+        assert!(sidecar.contains("Deep Work Notes"), "{sidecar}");
+
+        let again = resolve_source_with(&url, &opts).expect("cached article");
+        assert_eq!(again.pdf_path, resolved.pdf_path);
+        assert_eq!(again.display_title, "Deep Work Notes");
+
+        let _ = fs::remove_file(&meta);
+        let _ = fs::remove_file(&resolved.pdf_path);
+    }
+
+    #[test]
+    fn resolve_source_with_dispatches_typst_files() {
+        if !typst_available() {
+            return;
+        }
+        let dir = temp_dir("typst-dispatch");
+        let source = dir.join("document.typ");
+        fs::write(
+            &source,
+            "#set page(width: 300pt, height: auto)\nHello from hoja.\n",
+        )
+        .expect("write typst");
+        let canonical = fs::canonicalize(&source).expect("canonical");
+        let token = CancelToken::new();
+        let resolved = resolve_source_with(
+            canonical.to_str().expect("utf8 path"),
+            &ResolveOptions::tui(&token),
+        )
+        .expect("resolve typst");
+        assert_eq!(resolved.kind, SourceKind::Typst);
+        assert_eq!(resolved.watch_path.as_deref(), Some(canonical.as_path()));
+        assert_eq!(resolved.display_title, "document.typ");
+        let bytes = fs::read(&resolved.pdf_path).expect("read pdf");
+        assert!(bytes.starts_with(b"%PDF-"), "not a pdf");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_source_with_dispatches_epub_files() {
+        if !typst_available() {
+            return;
+        }
+        let dir = temp_dir("epub-dispatch");
+        let book = dir.join("book.epub");
+        let chapter = "<html><body><h1>One</h1><p>Hoja turns epub chapters into a cached pdf for the terminal reader.</p></body></html>";
+        fs::write(
+            &book,
+            crate::web_article::synthetic_epub_bytes("Terminal Book", &[chapter]),
+        )
+        .expect("write epub");
+        let canonical = fs::canonicalize(&book).expect("canonical");
+        let token = CancelToken::new();
+        let resolved = resolve_source_with(
+            canonical.to_str().expect("utf8 path"),
+            &ResolveOptions::tui(&token),
+        )
+        .expect("resolve epub");
+        assert_eq!(resolved.kind, SourceKind::Pdf);
+        assert!(resolved.watch_path.is_none());
+        assert_eq!(resolved.display_title, "Terminal Book");
+        assert_eq!(resolved.state_key, canonical.to_string_lossy());
+        let bytes = fs::read(&resolved.pdf_path).expect("read pdf");
+        assert!(bytes.starts_with(b"%PDF-"), "not a pdf");
+        let _ = fs::remove_file(resolved.pdf_path.with_extension("meta.json"));
+        let _ = fs::remove_file(&resolved.pdf_path);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_location_preserves_empty_interior_segments() {
+        assert_eq!(
+            resolve_location("https://example.com/dir/page", "a//b").expect("resolve"),
+            "https://example.com/dir/a//b"
+        );
     }
 }

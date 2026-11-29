@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,8 +14,7 @@ pub const MAX_STACK_NAME_CHARS: usize = 32;
 
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_KEY_CHARS: usize = 64;
-const MAX_TMP_ATTEMPTS: u32 = 16;
-const LOCAL_EXTS: [&str; 3] = ["pdf", "md", "tex"];
+const LOCAL_EXTS: [&str; 5] = ["pdf", "md", "tex", "typ", "epub"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackEntry {
@@ -85,8 +83,7 @@ pub fn stack_name_for_dir(cwd: &Path) -> String {
 }
 
 pub fn stacks_dir() -> Result<PathBuf> {
-    let base = dirs::cache_dir().context("could not determine cache directory")?;
-    Ok(base.join("hoja").join("stacks"))
+    crate::paths::stacks_root()
 }
 
 pub fn stack_path(dir: &Path, key: &str) -> PathBuf {
@@ -99,8 +96,12 @@ pub fn recent_path(dir: &Path) -> PathBuf {
 
 pub fn load_stack(dir: &Path, key: &str) -> StackStore {
     let path = stack_path(dir, key);
-    let mut store = fs::read_to_string(&path)
-        .ok()
+    let raw = if is_symlinked(&path) {
+        None
+    } else {
+        fs::read_to_string(&path).ok()
+    };
+    let mut store = raw
         .and_then(|raw| serde_json::from_str::<StackStore>(&raw).ok())
         .unwrap_or_default();
     if store.name.is_empty() {
@@ -110,19 +111,33 @@ pub fn load_stack(dir: &Path, key: &str) -> StackStore {
     store
 }
 
+fn is_symlinked(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
 pub fn save_stack(dir: &Path, key: &str, store: &StackStore) -> Result<()> {
-    create_private_dir(dir)?;
+    crate::paths::ensure_private_dir(dir)?;
     let mut store = store.clone();
     if store.name.is_empty() {
         store.name = safe_key(key);
     }
     normalize_store(&mut store);
     let bytes = serde_json::to_vec_pretty(&store).context("could not encode stack store")?;
-    write_private_atomic(&stack_path(dir, key), &bytes)
+    let path = stack_path(dir, key);
+    if is_symlinked(&path) {
+        bail!("refusing to write through symlink: {}", path.display());
+    }
+    crate::paths::write_private_file(&path, &bytes, true).map(|_| ())
 }
 
 pub fn load_recents(dir: &Path) -> Vec<StackEntry> {
-    let Ok(raw) = fs::read_to_string(recent_path(dir)) else {
+    let path = recent_path(dir);
+    if is_symlinked(&path) {
+        return Vec::new();
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
         return Vec::new();
     };
     let mut store = serde_json::from_str::<StackStore>(&raw).unwrap_or_default();
@@ -224,7 +239,7 @@ fn list_candidates_in(cwd: &Path, arxiv_dir: Option<&Path>) -> Vec<(String, Stri
 }
 
 fn save_recents(dir: &Path, recent: &[StackEntry]) -> Result<()> {
-    create_private_dir(dir)?;
+    crate::paths::ensure_private_dir(dir)?;
     let store = StackStore {
         version: STACK_VERSION,
         name: "recent".to_string(),
@@ -233,7 +248,11 @@ fn save_recents(dir: &Path, recent: &[StackEntry]) -> Result<()> {
         recent: recent.to_vec(),
     };
     let bytes = serde_json::to_vec_pretty(&store).context("could not encode recent list")?;
-    write_private_atomic(&recent_path(dir), &bytes)
+    let path = recent_path(dir);
+    if is_symlinked(&path) {
+        bail!("refusing to write through symlink: {}", path.display());
+    }
+    crate::paths::write_private_file(&path, &bytes, true).map(|_| ())
 }
 
 fn normalize_store(store: &mut StackStore) {
@@ -290,73 +309,6 @@ fn canonical_or_absolute(path: &Path) -> PathBuf {
         Ok(dir) => dir.join(path),
         Err(_) => path.to_path_buf(),
     }
-}
-
-fn create_private_dir(dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
-    set_private_mode(dir, 0o700)
-}
-
-fn set_private_mode(path: &Path, mode: u32) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))
-            .with_context(|| format!("could not set permissions on {}", path.display()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-    }
-    Ok(())
-}
-
-fn open_private_exclusive(path: &Path) -> std::io::Result<fs::File> {
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let file = opts.open(path)?;
-    let _ = set_private_mode(path, 0o600);
-    Ok(file)
-}
-
-fn write_private_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
-    let name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("stack.json");
-    let pid = std::process::id();
-    for attempt in 0..MAX_TMP_ATTEMPTS {
-        let tmp = dest.with_file_name(format!("{name}.tmp.{pid}.{attempt}"));
-        let mut file = match open_private_exclusive(&tmp) {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("could not create temporary file {}", tmp.display()));
-            }
-        };
-        let result = (|| -> Result<()> {
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, dest)?;
-            set_private_mode(dest, 0o600)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        return result;
-    }
-    bail!(
-        "could not write {} after {MAX_TMP_ATTEMPTS} attempts",
-        dest.display()
-    )
 }
 
 #[cfg(test)]
@@ -484,6 +436,69 @@ mod tests {
         assert_eq!(loaded.active_index, 0);
         assert!(loaded.open_targets.is_empty());
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stack_rejects_symlinked_files() {
+        let tmp = temp_dir("stack-symlink");
+        let dir = tmp.join("stacks");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let target = tmp.join("target.json");
+        fs::write(&target, "{}").expect("target");
+
+        let stack_file = stack_path(&dir, "abcdef0123456789");
+        std::os::unix::fs::symlink(&target, &stack_file).expect("stack symlink");
+        assert!(load_stack(&dir, "abcdef0123456789").open_targets.is_empty());
+        let err = save_stack(&dir, "abcdef0123456789", &StackStore::default())
+            .expect_err("stack symlink rejected");
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+        assert_eq!(fs::read_to_string(&target).expect("target"), "{}");
+
+        let recent_file = recent_path(&dir);
+        std::os::unix::fs::symlink(&target, &recent_file).expect("recent symlink");
+        assert!(load_recents(&dir).is_empty());
+        assert!(record_recent(&dir, entry("t", 1)).is_err());
+        assert_eq!(fs::read_to_string(&target).expect("target"), "{}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn local_discovery_recognizes_typ_and_epub() {
+        let tmp = temp_dir("exts");
+        for name in [
+            "paper.pdf",
+            "notes.md",
+            "math.tex",
+            "book.typ",
+            "novel.epub",
+        ] {
+            fs::write(tmp.join(name), b"x").expect("write");
+        }
+        fs::write(tmp.join("skip.png"), b"x").expect("write");
+        fs::create_dir_all(tmp.join("dir.epub")).expect("mkdir");
+
+        let found: Vec<String> = list_candidates_in(&tmp, None)
+            .into_iter()
+            .map(|(target, _title)| {
+                Path::new(&target)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                "book.typ".to_string(),
+                "math.tex".to_string(),
+                "notes.md".to_string(),
+                "novel.epub".to_string(),
+                "paper.pdf".to_string()
+            ]
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }

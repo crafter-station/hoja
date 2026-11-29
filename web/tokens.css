@@ -82,6 +82,41 @@
   --terminal-subtle: #9898a3;
   --terminal-faint: #52525b;
 
+  /* Page ink: editorial copy outside the terminal glass keeps its own tokens so
+   * light mode never dims the terminal mockup. */
+  --ink-muted: #c4c4cc;
+  --ink-subtle: #9898a3;
+  --heading-em: #ffffff;
+
+  /* Shared chrome, cards, code and controls */
+  --chrome-bg: rgba(11, 11, 15, 0.74);
+  --chrome-rule: rgba(244, 244, 245, 0.08);
+  --chrome-hover: rgba(244, 244, 245, 0.06);
+  --pill-bg: rgba(18, 18, 21, 0.84);
+  --surface-1: rgba(24, 24, 27, 0.72);
+  --surface-2: rgba(24, 24, 27, 0.55);
+  --surface-3: rgba(244, 244, 245, 0.06);
+  --code-bg: #121215;
+  --code-bg-head: rgba(255, 255, 255, 0.022);
+  --code-ink: #f4f4f5;
+  --code-inline-bg: rgba(244, 244, 245, 0.055);
+  --kbd-bg: rgba(244, 244, 245, 0.07);
+  --toggle-bg: rgba(18, 18, 21, 0.7);
+  --toggle-active-bg: rgba(244, 244, 245, 0.13);
+  --accent-ink: #fed7aa;
+  --tip-ink: #86efac;
+  --warn-ink: #fbbf24;
+  --tip-rule: rgba(134, 239, 172, 0.24);
+  --warn-rule: rgba(251, 191, 36, 0.26);
+  --cmd-bg: rgba(24, 24, 27, 0.9);  --cmd-shadow: 0 14px 36px rgba(0, 0, 0, 0.44);
+  --shadow-code: 0 18px 44px rgba(0, 0, 0, 0.38);
+
+  /* Hoja mark (paper sheet glyph) */
+  --mark-surface: #18181b;
+  --mark-ink: #f4f4f5;
+  --mark-muted: #a1a1aa;
+  --mark-faint: #52525b;
+
   /* Hairlines (10-15% opacity per taste.md) */
   --rule-subtle: rgba(244, 244, 245, 0.09);
   --rule-strong: rgba(244, 244, 245, 0.16);
@@ -126,21 +161,23 @@
    * ------------------------------------------------------------------------ */
   --gutter-x: clamp(1.25rem, 3.6vw, 3.25rem);
   --gutter-y: clamp(1rem, 2.6vh, 2rem);
+  --site-header-h: 56px;
   --radius-sheet: 3px;
   --radius-terminal: 12px;
   --radius-pill: 999px;
 
   --shadow-sheet:
-    0 2px 4px rgba(0, 0, 0, 0.45),
-    0 20px 44px rgba(0, 0, 0, 0.52),
-    0 52px 104px rgba(0, 0, 0, 0.66);
+    0 2px 6px rgba(0, 0, 0, 0.32),
+    0 14px 32px rgba(0, 0, 0, 0.38);
   --shadow-terminal:
     0 1px 0 rgba(255, 255, 255, 0.06) inset,
-    0 24px 60px rgba(0, 0, 0, 0.62),
-    0 64px 128px rgba(0, 0, 0, 0.72);
+    0 14px 36px rgba(0, 0, 0, 0.42),
+    0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-install:
+    0 1px 0 rgba(255, 255, 255, 0.05) inset,
+    0 12px 28px rgba(0, 0, 0, 0.36);
   --shadow-lifted-crop:
-    0 12px 32px rgba(0, 0, 0, 0.62),
-    0 28px 64px rgba(0, 0, 0, 0.56),
+    0 10px 24px rgba(0, 0, 0, 0.42),
     0 0 0 1px rgba(249, 115, 22, 0.55);
 }
 
