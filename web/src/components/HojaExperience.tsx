@@ -8,6 +8,7 @@ import {
   range01,
 } from "@/lib/hoja-timeline";
 import { OklabDualRenderer, PAPER_METRICS } from "@/lib/oklab-shader";
+import { CH1_TELEMETRY, FINALE_SUB, HERO_H1, HERO_LEAD } from "@/lib/site-copy";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import Lenis from "lenis";
@@ -40,12 +41,11 @@ interface InstallCommand {
 const INSTALL_COMMANDS: InstallCommand[] = [
   {
     id: "cargo",
-    cmd: "cargo install --git https://github.com/crafter-station/hoja",
-    note: "Rust · MIT",
+    cmd: "cargo install hoja",
+    note: "crates.io · MIT",
     render: (
       <>
-        cargo install <span className="syn-o">--git</span>{" "}
-        <span className="syn-f">https://github.com/crafter-station/hoja</span>
+        cargo install <span className="syn-f">hoja</span>
       </>
     ),
   },
@@ -60,12 +60,12 @@ const INSTALL_COMMANDS: InstallCommand[] = [
     ),
   },
   {
-    id: "arxiv",
-    cmd: "hoja 1706.03762",
-    note: "arXiv · PDF · .md · .tex",
+    id: "document",
+    cmd: "hoja document.pdf",
+    note: "PDF · URL · arXiv · .md",
     render: (
       <>
-        hoja <span className="syn-f">1706.03762</span>
+        hoja <span className="syn-f">document.pdf</span>
       </>
     ),
   },
@@ -88,7 +88,7 @@ const CHAPTER_WORLD: Record<
   1: {
     bg: "#0b0b0e",
     glow: "#1e1c22",
-    telemetry: "OKLab 64³ · preserves hue · masks photos <75%",
+    telemetry: CH1_TELEMETRY,
     hint: "Scroll to scrub ↓",
   },
   2: {
@@ -736,15 +736,11 @@ export function HojaExperience() {
           <div className="ch1-copy" ref={ch1CopyRef}>
             <div className="eyebrow">Ghostty &amp; Rex · Kitty Graphics</div>
             <h1 className="display-title">
-              Papers that belong
+              {HERO_H1[0]}
               <br />
-              <em>in terminal glass.</em>
+              <em>{HERO_H1[1]}</em>
             </h1>
-            <p className="lead-copy">
-              Pixel-exact arXiv PDFs and live LaTeX in your terminal theme. A
-              64³ OKLab transfer maps paper to dark glass while plots preserve
-              hue and embedded photos stay masked.
-            </p>
+            <p className="lead-copy">{HERO_LEAD}</p>
             <div className="ch1-actions">
               <button
                 type="button"
@@ -1128,7 +1124,7 @@ export function HojaExperience() {
             <span className="finale-wordmark">hoja</span>
           </div>
 
-          <p className="finale-sub">Read papers where you write code.</p>
+          <p className="finale-sub">{FINALE_SUB}</p>
 
           <section className="install-stack" aria-label="CLI install commands">
             {INSTALL_COMMANDS.map((item) => {

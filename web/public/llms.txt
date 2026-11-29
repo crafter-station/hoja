@@ -1,6 +1,6 @@
 # hoja
 
-> Theme-aware terminal PDF, arXiv, and live LaTeX/Markdown reader for Ghostty and Rex. Pixel-exact equations over the Kitty Graphics Protocol, 64^3 OKLab ink transfer, odd/even margin auto-crop, and 2x equation region handoff over OSC 52.
+> Theme-aware terminal PDF, paper, and LaTeX reader for Ghostty and Rex. Pixel-exact pages over the Kitty Graphics Protocol, continuous vertical scroll, 64^3 OKLab ink transfer with dark-slide preservation, per-page auto-crop, local highlights and notes, and 2x equation handoff over OSC 52.
 
 - Canonical URL: https://hoja.crafter.run
 - About & FAQ: https://hoja.crafter.run/about
@@ -13,19 +13,35 @@
 
 ## What hoja does
 
-1. **Pixel-exact rendering over Kitty Graphics:** Renders PDFs through `pdfium-render` (Apache/BSD, MIT-compatible) directly into Ghostty and Rex instead of converting math into broken terminal text.
-2. **OKLab perceptual theme recoloring:** Reads terminal `bg` and `fg` via OSC 10/11 and maps paper lightness to `bg` and neutral ink to `fg` via a 64^3 OKLab LUT (`src/recolor.rs`), preserving vector diagram hue instead of inverting red to cyan, and masking embedded raster photos occupying under 75% of page area.
-3. **Odd/even margin auto-crop for split panes:** Strips publication whitespace and ignores single-page vertical arXiv margin stamps so formulas fit narrow coding-agent splits in `fit-w` mode.
-4. **2x pixel region agent handoff:** Dragging a rectangle over any equation (or pressing `y` / `@`) saves `region.png` (2x crisp paper ink), `selection.md`, and `meta.json` under `~/.cache/hoja/handoff/` and copies the path via OSC 52 + `pbcopy` to paste straight into `fx`, Codex, or Claude Code.
+1. **Any PDF, arXiv paper, or LaTeX source over Kitty Graphics:** Opens any local PDF, remote `http(s)` PDF URL validated by its `%PDF-` header and capped at 512 MiB, password-protected PDF (`--password` or `HOJA_PDF_PASSWORD`), arXiv ID or URL, `.tex` file, and `.md` file with LaTeX. Renders through `pdfium-render` (Apache/BSD, MIT-compatible) instead of converting math into broken terminal text.
+2. **Continuous vertical scroll:** Scrolls the whole document as one stream with visible page dividers by default; `c` toggles single-page mode. `space` / `PageDown` jump to the next page top, `shift+space` / `PageUp` / `shift+tab` return to the current page top and then the previous page, `d` / `u` move by half a viewport, `+` or `=` / `-` / `0` zoom in, out, and reset around the viewport center, `/` then `n` / `N` searches with pixel highlights (`Esc` clears), and `o` opens the outline. `Esc` quits when no search is active, and `Ctrl+C` and `q` also quit.
+3. **OKLab perceptual theme recoloring:** Reads terminal `bg` and `fg` via OSC 10/11 and maps paper lightness to `bg` and neutral ink to `fg` through a 64^3 OKLab LUT (`src/recolor.rs`). Vector diagram hue is preserved instead of inverting red to cyan, embedded raster photos under 75% of page area are masked, and dark, chromatic, or busy pages are detected and kept uncropped and unrecolored. Per-page-size auto-crop strips publication whitespace, including single-page vertical arXiv margin stamps.
+4. **Highlights, notes, and 2x pixel agent handoff:** `Tab` cycles the `SNIP`, `HL`, and `NOTE` tool modes, `s`, `h`, and `a` select them directly, and `1` to `4` pick highlight colors (`amber`, `mint`, `sky`, `rose`). `SNIP` saves a crisp 2x `region.png` with `selection.md` and `meta.json` under `~/.cache/hoja/handoff/`, and `y` / `@` hands off the visible portion of the center page with the full-page width capped at 3600 px, copying the path via OSC 52 + `pbcopy`. Highlights and notes persist as local JSON. `t` / `A` opens the annotations drawer, where `y` exports Markdown: exports up to 32 KiB copy the Markdown itself, larger exports copy the exported file path. `?` opens the help overlay.
 5. **Live `.md` and `.tex` watch:** Compiles Markdown with `$...$`/`$$...$$` via `typst` (`cmarker` + `mitex`, ~100 ms warm) and `.tex` via `tectonic` with `--watch` without losing scroll position.
+
+## Storage
+
+- macOS cache: `~/Library/Caches/hoja` (`libpdfium`, downloaded PDFs, handoff bundles)
+- Linux cache: `~/.cache/hoja` (`libpdfium`, downloaded PDFs, handoff bundles)
+- macOS annotations: `~/Library/Application Support/hoja/annotations/`
+- Linux annotations: `~/.local/share/hoja/annotations/`
 
 ## Install
 
 ```sh
-cargo install --git https://github.com/crafter-station/hoja
+curl -fsSL https://hoja.crafter.run/install.sh | sh
+# or: brew install crafter-station/tap/hoja
+# or: cargo install hoja
+# or: bun add -g @crafter/hoja
+
 hoja setup      # downloads and SHA-256 verifies pinned libpdfium
 hoja doctor     # verifies Kitty graphics, OSC 10/11, libpdfium, tectonic, typst
+hoja document.pdf # open any local PDF in your terminal theme
+hoja https://example.com/paper.pdf # open a remote PDF
+hoja paper.pdf --password 'secret' # open an encrypted PDF
 hoja 1706.03762 # open an arXiv paper directly in your terminal theme
+hoja notes.md --watch # live-compile Markdown with LaTeX math
+hoja paper.tex --watch # live-compile LaTeX via tectonic
 hoja rex install # install Rex Cmd+Shift+P palette actions
 ```
 

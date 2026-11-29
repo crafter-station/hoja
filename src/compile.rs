@@ -33,11 +33,14 @@ pub fn compile_tex(tex_path: &Path) -> Result<PathBuf> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let first_err = stderr
-            .lines()
-            .find(|l| l.contains("error:") || !l.trim().is_empty())
-            .unwrap_or("tectonic compilation failed")
-            .trim();
+        let first_err = crate::term_text::sanitize(
+            stderr
+                .lines()
+                .find(|l| l.contains("error:") || !l.trim().is_empty())
+                .unwrap_or("tectonic compilation failed")
+                .trim(),
+            200,
+        );
         bail!("tectonic: {first_err}");
     }
 
@@ -84,11 +87,14 @@ pub fn compile_markdown(md_path: &Path) -> Result<PathBuf> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let first_err = stderr
-            .lines()
-            .find(|l| l.contains("error:") || !l.trim().is_empty())
-            .unwrap_or("typst compilation failed")
-            .trim();
+        let first_err = crate::term_text::sanitize(
+            stderr
+                .lines()
+                .find(|l| l.contains("error:") || !l.trim().is_empty())
+                .unwrap_or("typst compilation failed")
+                .trim(),
+            200,
+        );
         bail!("typst: {first_err}");
     }
 

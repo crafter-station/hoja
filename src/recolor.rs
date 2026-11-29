@@ -30,6 +30,115 @@ pub struct PixelRect {
     pub h: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageTone {
+    LightPaper,
+    Dark,
+    Chromatic,
+    MidGray,
+    Busy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageAnalysis {
+    pub tone: PageTone,
+    pub bg: Rgb,
+    pub coverage: f32,
+}
+
+pub fn analyze_page(rgba: &[u8], width: u32, height: u32) -> PageAnalysis {
+    if width < 8 || height < 8 || rgba.len() < (width as usize * height as usize * 4) {
+        return PageAnalysis {
+            tone: PageTone::LightPaper,
+            bg: Rgb::new(255, 255, 255),
+            coverage: 1.0,
+        };
+    }
+
+    let pixels = (width as u64) * (height as u64);
+    let stride = (pixels / 16384).isqrt().max(1) as u32;
+    let ring = (width.min(height) / 32).max(2);
+
+    let mut counts = vec![0u32; 4096];
+    let mut sums = vec![[0u64; 3]; 4096];
+
+    let mut y = 0;
+    while y < height {
+        let mut x = 0;
+        while x < width {
+            if x < ring || x >= width - ring || y < ring || y >= height - ring {
+                let idx = ((y as usize) * width as usize + x as usize) * 4;
+                let bucket = (((rgba[idx] >> 4) as usize) << 8)
+                    | (((rgba[idx + 1] >> 4) as usize) << 4)
+                    | ((rgba[idx + 2] >> 4) as usize);
+                counts[bucket] += 1;
+                sums[bucket][0] += rgba[idx] as u64;
+                sums[bucket][1] += rgba[idx + 1] as u64;
+                sums[bucket][2] += rgba[idx + 2] as u64;
+            }
+            x += stride;
+        }
+        y += stride;
+    }
+
+    let mut mode_bucket = 0usize;
+    for (bucket, &count) in counts.iter().enumerate() {
+        if count > counts[mode_bucket] {
+            mode_bucket = bucket;
+        }
+    }
+    if counts[mode_bucket] == 0 {
+        return PageAnalysis {
+            tone: PageTone::LightPaper,
+            bg: Rgb::new(255, 255, 255),
+            coverage: 1.0,
+        };
+    }
+
+    let count = counts[mode_bucket] as u64;
+    let bg = Rgb::new(
+        (sums[mode_bucket][0] / count) as u8,
+        (sums[mode_bucket][1] / count) as u8,
+        (sums[mode_bucket][2] / count) as u8,
+    );
+
+    let mut sampled = 0u64;
+    let mut close = 0u64;
+    let mut y = 0;
+    while y < height {
+        let mut x = 0;
+        while x < width {
+            let idx = ((y as usize) * width as usize + x as usize) * 4;
+            let dr = (rgba[idx] as i32 - bg.r as i32).abs();
+            let dg = (rgba[idx + 1] as i32 - bg.g as i32).abs();
+            let db = (rgba[idx + 2] as i32 - bg.b as i32).abs();
+            if dr + dg + db <= 24 {
+                close += 1;
+            }
+            sampled += 1;
+            x += stride;
+        }
+        y += stride;
+    }
+    let coverage = close as f32 / sampled.max(1) as f32;
+
+    let lab = rgb_to_oklab(bg);
+    let chroma = lab.a.hypot(lab.b);
+    let tone = if coverage < 0.30 {
+        PageTone::Busy
+    } else if lab.l < 0.45 {
+        PageTone::Dark
+    } else if chroma > 0.06 {
+        PageTone::Chromatic
+    } else if lab.l < 0.70 {
+        PageTone::MidGray
+    } else {
+        PageTone::LightPaper
+    };
+
+    PageAnalysis { tone, bg, coverage }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Oklab {
     l: f32,
@@ -92,9 +201,7 @@ fn oklab_to_linear_rgb(c: Oklab) -> (f32, f32, f32) {
 }
 
 fn in_gamut(r: f32, g: f32, b: f32) -> bool {
-    (-0.001..=1.001).contains(&r)
-        && (-0.001..=1.001).contains(&g)
-        && (-0.001..=1.001).contains(&b)
+    (-0.001..=1.001).contains(&r) && (-0.001..=1.001).contains(&g) && (-0.001..=1.001).contains(&b)
 }
 
 fn oklab_to_rgb_clamped(c: Oklab) -> Rgb {
@@ -249,6 +356,10 @@ pub fn recolor_page_rgba(
     theme: Theme,
     image_rects: &[PixelRect],
 ) {
+    if analyze_page(rgba, width, height).tone != PageTone::LightPaper {
+        return;
+    }
+
     let page_area = (width as u64) * (height as u64);
     let active_masks: Vec<PixelRect> = image_rects
         .iter()
@@ -340,5 +451,102 @@ mod tests {
         };
         recolor_page_rgba(&mut scanned, 100, 100, theme, &[full_scan]);
         assert!((scanned[0] as i32 - theme.bg.r as i32).abs() <= 2);
+    }
+
+    fn solid(width: u32, height: u32, color: Rgb) -> Vec<u8> {
+        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+        for px in rgba.chunks_mut(4) {
+            px[0] = color.r;
+            px[1] = color.g;
+            px[2] = color.b;
+            px[3] = 255;
+        }
+        rgba
+    }
+
+    fn gradient(width: u32, height: u32) -> Vec<u8> {
+        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let idx = ((y as usize) * width as usize + x as usize) * 4;
+                rgba[idx] = (x % 256) as u8;
+                rgba[idx + 1] = (y % 256) as u8;
+                rgba[idx + 2] = 0x40;
+                rgba[idx + 3] = 255;
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn analyze_page_classifies() {
+        let white = analyze_page(&solid(64, 64, Rgb::new(255, 255, 255)), 64, 64);
+        assert_eq!(white.tone, PageTone::LightPaper);
+        assert!((white.coverage - 1.0).abs() < 1e-3);
+
+        let dark = analyze_page(&solid(64, 64, Rgb::new(24, 24, 27)), 64, 64);
+        assert_eq!(dark.tone, PageTone::Dark);
+
+        let blue = analyze_page(&solid(64, 64, Rgb::new(0x25, 0x63, 0xeb)), 64, 64);
+        assert_eq!(blue.tone, PageTone::Chromatic);
+
+        let gray = analyze_page(&solid(64, 64, Rgb::new(0x88, 0x88, 0x88)), 64, 64);
+        assert_eq!(gray.tone, PageTone::MidGray);
+
+        let busy = analyze_page(&gradient(128, 128), 128, 128);
+        assert_eq!(busy.tone, PageTone::Busy);
+        assert!(busy.coverage < 0.30);
+
+        let tiny = analyze_page(&[0u8; 4], 1, 1);
+        assert_eq!(tiny.tone, PageTone::LightPaper);
+        assert_eq!(tiny.coverage, 1.0);
+    }
+
+    #[test]
+    fn dark_slide_untouched() {
+        let theme = dark_theme();
+        let original = solid(80, 80, Rgb::new(24, 24, 27));
+        let mut rgba = original.clone();
+        recolor_page_rgba(&mut rgba, 80, 80, theme, &[]);
+        assert_eq!(rgba, original);
+    }
+
+    #[test]
+    fn chromatic_slide_untouched() {
+        let theme = dark_theme();
+        let original = solid(80, 80, Rgb::new(0x20, 0x50, 0xa0));
+        let mut rgba = original.clone();
+        recolor_page_rgba(&mut rgba, 80, 80, theme, &[]);
+        assert_eq!(rgba, original);
+    }
+
+    #[test]
+    fn mid_gray_untouched() {
+        let theme = dark_theme();
+        let original = solid(80, 80, Rgb::new(0x88, 0x88, 0x88));
+        let mut rgba = original.clone();
+        recolor_page_rgba(&mut rgba, 80, 80, theme, &[]);
+        assert_eq!(rgba, original);
+    }
+
+    #[test]
+    fn busy_full_bleed_untouched() {
+        let theme = dark_theme();
+        let original = gradient(128, 128);
+        let mut rgba = original.clone();
+        recolor_page_rgba(&mut rgba, 128, 128, theme, &[]);
+        assert_eq!(rgba, original);
+    }
+
+    #[test]
+    fn cream_scan_still_recolored() {
+        let theme = dark_theme();
+        let cream = Rgb::new(0xfd, 0xf6, 0xe3);
+        let analysis = analyze_page(&solid(80, 80, cream), 80, 80);
+        assert_eq!(analysis.tone, PageTone::LightPaper);
+        let mut rgba = solid(80, 80, cream);
+        recolor_page_rgba(&mut rgba, 80, 80, theme, &[]);
+        assert_ne!(&rgba[..3], &[cream.r, cream.g, cream.b]);
+        assert!((rgba[0] as i32 - theme.bg.r as i32).abs() <= 4);
     }
 }

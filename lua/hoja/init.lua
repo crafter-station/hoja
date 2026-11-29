@@ -66,6 +66,20 @@ local function list_candidates(dir, extensions)
   return items
 end
 
+local function expand_home(text)
+  if text == "~" then
+    local home = os.getenv("HOME")
+    if home == nil or home == "" then return text end
+    return home
+  end
+  if text:sub(1, 2) == "~/" then
+    local home = os.getenv("HOME")
+    if home == nil or home == "" then return text end
+    return home .. text:sub(2)
+  end
+  return text
+end
+
 local function extract_target(answer, dir)
   if answer == nil then return nil end
   if type(answer) == "table" then
@@ -74,14 +88,15 @@ local function extract_target(answer, dir)
     if text:match("^[Hh][Tt][Tt][Pp][Ss]?://") or text:match("^arxiv:") or text:match("^%d%d%d%d%.%d%d%d%d") then
       return text
     end
+    text = expand_home(text)
     local first = text:sub(1, 1)
-    if first == "/" or first == "~" or dir == nil then
+    if first == "/" or dir == nil then
       return text
     end
     return dir .. "/" .. text
   end
   if type(answer) == "string" and answer ~= "" then
-    return answer
+    return expand_home(answer)
   end
   return nil
 end
@@ -119,28 +134,28 @@ function M.setup(opts)
 
   rex.action{
     name = "hoja_open",
-    title = "Hoja: Open Paper / File",
-    description = "Open a PDF, arXiv paper, .tex, or .md with LaTeX in a split pane beside this one.",
+    title = "Hoja: Open PDF / Paper / File",
+    description = "Open any PDF, remote https://...pdf URL, arXiv ID, .tex, or .md with LaTeX in a split pane beside this one.",
     category = "Hoja",
-    keywords = "hoja paper pdf arxiv latex markdown read",
+    keywords = "hoja paper pdf url arxiv latex markdown read document",
     args = { target = "string?" },
     run = function(ctx, args)
       local dir = pane_cwd(ctx)
       local target = args and args.target
       if target == nil or target == "" then
         if not can_pick() then
-          error("hoja: palette picker requires Rex 17+. Run `hoja <file|arxiv-id>` in a pane.", 0)
+          error("hoja: palette picker requires Rex 17+. Run `hoja document.pdf` in a pane.", 0)
         end
         local answer = rex.ui.pick{
-          title = "Hoja: Open Paper / File",
-          placeholder = "Pick a file, or type an arXiv ID (e.g. 1706.03762) or path",
+          title = "Hoja: Open PDF / Paper / File",
+          placeholder = "Pick a PDF, paste an https://...pdf URL, or type an arXiv ID (e.g. 1706.03762), .tex, or .md path",
           items = list_candidates(dir, { ".pdf", ".md", ".tex" }),
           allow_other = true,
         }
         target = extract_target(answer, dir)
         if target == nil then return end
       end
-      open_split(ctx, "hoja", argv(target), dir)
+      open_split(ctx, "hoja", argv("--", target), dir)
     end,
   }
 
@@ -167,16 +182,16 @@ function M.setup(opts)
         target = extract_target(answer, dir)
         if target == nil then return end
       end
-      open_split(ctx, "hoja watch", argv(target, "--watch"), dir)
+      open_split(ctx, "hoja watch", argv("--watch", "--", target), dir)
     end,
   }
 
   rex.action{
     name = "hoja_arxiv",
-    title = "Hoja: Open arXiv Paper",
-    description = "Fetch and open an arXiv paper by ID or URL in a split pane.",
+    title = "Hoja: Open arXiv Paper or PDF URL",
+    description = "Open an arXiv paper by ID or URL, or any remote https://...pdf URL, in a split pane.",
     category = "Hoja",
-    keywords = "hoja arxiv paper pdf research",
+    keywords = "hoja arxiv paper pdf url research remote",
     args = { id = "string?" },
     run = function(ctx, args)
       local dir = pane_cwd(ctx)
@@ -186,15 +201,15 @@ function M.setup(opts)
           error("hoja: palette picker requires Rex 17+. Run `hoja 1706.03762` in a pane.", 0)
         end
         local answer = rex.ui.pick{
-          title = "Hoja: Open arXiv Paper",
-          placeholder = "Enter arXiv ID (e.g. 1706.03762) or URL",
+          title = "Hoja: Open arXiv Paper or PDF URL",
+          placeholder = "Enter arXiv ID (e.g. 1706.03762) or https://...pdf URL",
           items = list_candidates(nil, { ".pdf" }),
           allow_other = true,
         }
         id = extract_target(answer, dir)
         if id == nil then return end
       end
-      open_split(ctx, "hoja " .. id, argv(id), dir)
+      open_split(ctx, "hoja", argv("--", id), dir)
     end,
   }
 
@@ -206,8 +221,9 @@ function M.setup(opts)
     keywords = "hoja doctor diagnostics theme graphics",
     run = function(ctx)
       local dir = pane_cwd(ctx)
-      local cmd = argv("doctor")
-      open_split(ctx, "hoja doctor", { "sh", "-c", table.concat(cmd, " ") .. "; echo; printf 'Press enter to close.'; read -r _" }, dir)
+      local cmd = { "sh", "-c", "\"$@\" doctor; echo; printf 'Press enter to close.'; read -r _", "_" }
+      for _, part in ipairs(bin) do cmd[#cmd + 1] = part end
+      open_split(ctx, "hoja doctor", cmd, dir)
     end,
   }
 end
