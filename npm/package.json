@@ -24,7 +24,7 @@
   "homepage": "https://hoja.crafter.run",
   "repository": {
     "type": "git",
-    "url": "https://github.com/crafter-station/hoja.git",
+    "url": "git+https://github.com/crafter-station/hoja.git",
     "directory": "npm"
   },
   "bugs": {

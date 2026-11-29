@@ -38,17 +38,81 @@ interface InstallCommand {
   render: React.ReactNode;
 }
 
-const INSTALL_COMMANDS: InstallCommand[] = [
+type InstallChannelId = "curl" | "brew" | "bun" | "npm" | "cargo";
+
+interface InstallChannel {
+  id: InstallChannelId;
+  label: string;
+  cmd: string;
+  note: string;
+  render: React.ReactNode;
+}
+
+const INSTALL_CHANNELS: InstallChannel[] = [
+  {
+    id: "curl",
+    label: "curl",
+    cmd: "curl -fsSL https://hoja.crafter.run/install.sh | sh",
+    note: "macOS · Linux",
+    render: (
+      <>
+        curl <span className="syn-o">-fsSL</span>{" "}
+        <span className="syn-f">https://hoja.crafter.run/install.sh</span> | sh
+      </>
+    ),
+  },
+  {
+    id: "brew",
+    label: "brew",
+    cmd: "brew install crafter-station/tap/hoja",
+    note: "Homebrew",
+    render: (
+      <>
+        brew <span className="syn-s">install</span>{" "}
+        <span className="syn-f">crafter-station/tap/hoja</span>
+      </>
+    ),
+  },
+  {
+    id: "bun",
+    label: "bun",
+    cmd: "bun add -g @crafter/hoja",
+    note: "Bun · MIT",
+    render: (
+      <>
+        bun <span className="syn-s">add</span> <span className="syn-o">-g</span>{" "}
+        <span className="syn-f">@crafter/hoja</span>
+      </>
+    ),
+  },
+  {
+    id: "npm",
+    label: "npm",
+    cmd: "npm install -g @crafter/hoja",
+    note: "npm · MIT",
+    render: (
+      <>
+        npm <span className="syn-s">install</span>{" "}
+        <span className="syn-o">-g</span>{" "}
+        <span className="syn-f">@crafter/hoja</span>
+      </>
+    ),
+  },
   {
     id: "cargo",
+    label: "cargo",
     cmd: "cargo install hoja",
     note: "crates.io · MIT",
     render: (
       <>
-        cargo install <span className="syn-f">hoja</span>
+        cargo <span className="syn-s">install</span>{" "}
+        <span className="syn-f">hoja</span>
       </>
     ),
   },
+];
+
+const POST_INSTALL_COMMANDS: InstallCommand[] = [
   {
     id: "setup",
     cmd: "hoja setup",
@@ -265,6 +329,8 @@ export function HojaExperience() {
 
   const [chapter, setChapter] = useState<ChapterId>(1);
   const [pasteStep, setPasteStep] = useState<0 | 1 | 2 | 3>(0);
+  const [installChannel, setInstallChannel] =
+    useState<InstallChannelId>("curl");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<string>("");
   const [webglFallback, setWebglFallback] = useState(false);
@@ -1127,31 +1193,70 @@ export function HojaExperience() {
           <p className="finale-sub">{FINALE_SUB}</p>
 
           <section className="install-stack" aria-label="CLI install commands">
-            {INSTALL_COMMANDS.map((item) => {
-              const isCopied = copiedId === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="install-row-btn"
-                  onClick={() => handleCopy(item.id, item.cmd)}
-                  aria-label={`Copy command: ${item.cmd}`}
-                >
-                  <span className="install-cmd">
-                    <span className="p" aria-hidden="true">
-                      $
+            <div
+              className="install-tabs"
+              role="tablist"
+              aria-label="Install method"
+            >
+              {INSTALL_CHANNELS.map((ch) => {
+                const active = ch.id === installChannel;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`install-tab-btn ${active ? "active" : ""}`}
+                    onClick={() => setInstallChannel(ch.id)}
+                  >
+                    {ch.label}
+                  </button>
+                );
+              })}
+              <span className="install-tabs-meta" aria-hidden="true">
+                v0.1.0 · MIT
+              </span>
+            </div>
+
+            {(() => {
+              const activeChannel =
+                INSTALL_CHANNELS.find((c) => c.id === installChannel) ??
+                INSTALL_CHANNELS[0];
+              const rows: InstallCommand[] = [
+                {
+                  id: `install-${activeChannel.id}`,
+                  cmd: activeChannel.cmd,
+                  note: activeChannel.note,
+                  render: activeChannel.render,
+                },
+                ...POST_INSTALL_COMMANDS,
+              ];
+              return rows.map((item) => {
+                const isCopied = copiedId === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="install-row-btn"
+                    onClick={() => handleCopy(item.id, item.cmd)}
+                    aria-label={`Copy command: ${item.cmd}`}
+                  >
+                    <span className="install-cmd">
+                      <span className="p" aria-hidden="true">
+                        $
+                      </span>{" "}
+                      <span>{item.render}</span>
                     </span>{" "}
-                    <span>{item.render}</span>
-                  </span>{" "}
-                  <span className="install-right">
-                    <span className="install-note">{item.note}</span>{" "}
-                    <span className={`copy-chip ${isCopied ? "copied" : ""}`}>
-                      {isCopied ? "Copied" : "Copy"}
+                    <span className="install-right">
+                      <span className="install-note">{item.note}</span>{" "}
+                      <span className={`copy-chip ${isCopied ? "copied" : ""}`}>
+                        {isCopied ? "Copied" : "Copy"}
+                      </span>
                     </span>
-                  </span>
-                </button>
-              );
-            })}
+                  </button>
+                );
+              });
+            })()}
           </section>
 
           <p

@@ -32,6 +32,10 @@ const FAQS = [
     a: "Yes. hoja notes.md --watch compiles Markdown with $...$ and $$...$$ through typst (cmarker and mitex) in roughly 100 ms warm, and hoja paper.tex --watch compiles LaTeX via tectonic without losing your scroll position.",
   },
   {
+    q: "How do I install hoja?",
+    a: "Install via shell script (curl -fsSL https://hoja.crafter.run/install.sh | sh), Homebrew (brew install crafter-station/tap/hoja), Bun or npm (bun add -g @crafter/hoja or npm install -g @crafter/hoja), or Cargo (cargo install hoja). Then run hoja setup once to download and SHA-256 verify libpdfium.",
+  },
+  {
     q: "What license is hoja released under and who maintains it?",
     a: "hoja is MIT-licensed and uses pdfium-render (Apache/BSD) instead of AGPL MuPDF. It is authored by Railly Hugo and published by Crafter Station.",
   },
