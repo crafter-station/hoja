@@ -1172,6 +1172,7 @@ export function HojaExperience() {
           </p>
 
           <nav className="finale-links" aria-label="Project links">
+            <a href="/about">About &amp; FAQ</a>
             <a
               href="https://github.com/crafter-station/hoja"
               target="_blank"

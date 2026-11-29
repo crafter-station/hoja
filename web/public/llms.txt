@@ -3,6 +3,7 @@
 > Theme-aware terminal PDF, arXiv, and live LaTeX/Markdown reader for Ghostty and Rex. Pixel-exact equations over the Kitty Graphics Protocol, 64^3 OKLab ink transfer, odd/even margin auto-crop, and 2x equation region handoff over OSC 52.
 
 - Canonical URL: https://hoja.crafter.run
+- About & FAQ: https://hoja.crafter.run/about
 - Repository: https://github.com/crafter-station/hoja
 - License: MIT
 - Author: Railly Hugo (https://www.railly.dev)

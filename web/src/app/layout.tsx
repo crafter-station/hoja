@@ -23,7 +23,7 @@ const geistMono = Geist_Mono({
 });
 
 const SITE_URL = "https://hoja.crafter.run";
-const TITLE = "hoja — Terminal Paper & LaTeX Reader for Ghostty and Rex";
+const TITLE = "hoja: Terminal Paper & LaTeX Reader for Ghostty and Rex";
 const DESCRIPTION =
   "Pixel-exact arXiv PDFs and live LaTeX in Ghostty and Rex. OKLab ink transfer, odd/even auto-crop, and 2x equation handoff over OSC 52. Open source (MIT).";
 
