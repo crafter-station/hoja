@@ -1,0 +1,15 @@
+{
+  "redirects": [
+    {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "hoja-pi.vercel.app"
+        }
+      ],
+      "destination": "https://hoja.crafter.run/$1",
+      "statusCode": 308
+    }
+  ]
+}

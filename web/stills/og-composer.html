@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>hoja OG 1200x630</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Geist:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 1200px;
+      height: 630px;
+      overflow: hidden;
+      background: #0b0b0e;
+      color: #f4f4f5;
+      font-family: "Geist", -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .og-canvas {
+      position: relative;
+      width: 1200px;
+      height: 630px;
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: 548px 1fr;
+      background:
+        radial-gradient(ellipse 56% 68% at 72% 40%, #1e1c22 0%, transparent 72%),
+        radial-gradient(ellipse 46% 52% at 20% 24%, rgba(248, 246, 241, 0.045) 0%, transparent 66%),
+        radial-gradient(ellipse 42% 48% at 62% 88%, rgba(249, 115, 22, 0.075) 0%, transparent 68%),
+        #0b0b0e;
+    }
+
+    .grid-bg {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(to right, rgba(244, 244, 245, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(244, 244, 245, 0.04) 1px, transparent 1px);
+      background-size: 60px 60px;
+      mask-image: radial-gradient(ellipse 80% 80% at 54% 48%, rgba(0, 0, 0, 0.9), transparent 86%);
+    }
+
+    .left {
+      position: relative;
+      z-index: 10;
+      height: 630px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 44px 24px 40px 56px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 13px;
+      font-family: "Geist Mono", ui-monospace, monospace;
+      font-size: 28px;
+      font-weight: 600;
+      letter-spacing: -0.045em;
+      color: #f4f4f5;
+    }
+
+    .hero-block {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      margin-top: -6px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: "Geist Mono", ui-monospace, monospace;
+      font-size: 12px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #c4c4cc;
+    }
+
+    .eyebrow::before {
+      content: "";
+      width: 18px;
+      height: 1.5px;
+      background: #f97316;
+    }
+
+    h1 {
+      font-family: "Instrument Serif", Georgia, serif;
+      font-weight: 400;
+      font-size: 76px;
+      line-height: 0.92;
+      letter-spacing: -0.03em;
+      color: #f4f4f5;
+      white-space: nowrap;
+    }
+
+    h1 em {
+      font-style: italic;
+      color: #ffffff;
+    }
+
+    .sub {
+      font-size: 17px;
+      line-height: 1.48;
+      color: #c4c4cc;
+      max-width: 39ch;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      width: fit-content;
+      padding: 11px 16px;
+      border-radius: 9px;
+      border: 1px solid rgba(244, 244, 245, 0.18);
+      background: rgba(24, 24, 27, 0.92);
+      font-family: "Geist Mono", ui-monospace, monospace;
+      font-size: 14px;
+      color: #f4f4f5;
+      box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48);
+    }
+
+    .pill .p { color: #f97316; }
+    .pill .arg { color: #93c5fd; }
+    .pill .tag {
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #9898a3;
+      padding-left: 12px;
+      border-left: 1px solid rgba(244, 244, 245, 0.12);
+    }
+
+    .foot {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-family: "Geist Mono", ui-monospace, monospace;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #9898a3;
+    }
+
+    .foot strong {
+      color: #f4f4f5;
+      font-weight: 500;
+    }
+
+    .right {
+      position: relative;
+      z-index: 8;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 48px 46px 0 18px;
+    }
+
+    .right::before {
+      content: "";
+      position: absolute;
+      width: 540px;
+      height: 540px;
+      top: 40px;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 32% 32%, rgba(248, 246, 241, 0.12), transparent 52%),
+        radial-gradient(circle at 68% 58%, rgba(249, 115, 22, 0.09), transparent 58%);
+      filter: blur(26px);
+      pointer-events: none;
+    }
+
+    .sheet-wrap {
+      position: relative;
+      width: 536px;
+      height: 598px;
+      border-radius: 4px;
+      box-shadow:
+        0 2px 6px rgba(0, 0, 0, 0.5),
+        0 24px 54px rgba(0, 0, 0, 0.62),
+        0 56px 110px rgba(0, 0, 0, 0.72);
+    }
+
+    .sheet-wrap canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border-radius: 4px;
+    }
+
+    .sheet-rim {
+      position: absolute;
+      inset: 0;
+      border-radius: 4px;
+      pointer-events: none;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.25),
+        inset 0 0 0 1px rgba(244, 244, 245, 0.16);
+    }
+
+    .vernier {
+      position: absolute;
+      top: -28px;
+      left: 49%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      white-space: nowrap;
+      font-family: "Geist Mono", ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: 0.085em;
+      text-transform: uppercase;
+    }
+
+    .vernier .l { color: #e4e4e7; }
+    .vernier .r { color: #f97316; }
+    .vernier .tick {
+      width: 1.5px;
+      height: 15px;
+      background: #f97316;
+    }
+
+    .sw {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      margin-right: 6px;
+      vertical-align: -1px;
+    }
+    .sw-p { background: #f8f6f1; }
+    .sw-g { background: #18181b; border: 1px solid rgba(244, 244, 245, 0.35); }
+  </style>
+</head>
+<body>
+  <div class="og-canvas">
+    <div class="grid-bg"></div>
+
+    <div class="left">
+      <div class="brand">
+        <svg width="34" height="39" viewBox="0 0 56 64" fill="none">
+          <rect x="6" y="6" width="44" height="52" rx="6" fill="#18181B" stroke="#F4F4F5" stroke-width="2.4"/>
+          <path d="M36 6V18C36 19.1046 36.8954 20 38 20H50" stroke="#F4F4F5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M36 6L50 20" stroke="#F4F4F5" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M15 26H31" stroke="#A1A1AA" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M15 35H25L21 39.5L25 44H15" stroke="#F97316" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M30 39.5H40" stroke="#F4F4F5" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M15 50H35" stroke="#52525B" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
+        <span>hoja</span>
+      </div>
+
+      <div class="hero-block">
+        <div class="eyebrow">Ghostty &amp; Rex · Kitty Graphics</div>
+        <h1>Papers that belong<br/><em>in terminal glass.</em></h1>
+        <p class="sub">
+          Pixel-exact arXiv PDFs, OKLab ink transfer, 2× equation agent handoff, and live LaTeX watch.
+        </p>
+        <div class="pill">
+          <span><span class="p">$ </span>hoja <span class="arg">1706.03762</span></span>
+          <span class="tag">MIT · Rust</span>
+        </div>
+      </div>
+
+      <div class="foot">
+        <strong>hoja.crafter.run</strong>
+        <span>·</span>
+        <span>Crafter Station</span>
+      </div>
+    </div>
+
+    <div class="right">
+      <div class="sheet-wrap">
+        <div class="vernier">
+          <span class="l"><span class="sw sw-p"></span>Paper · L 1.00</span>
+          <span class="tick"></span>
+          <span class="r"><span class="sw sw-g"></span>OKLab · #18181b</span>
+        </div>
+        <canvas id="ogCanvas"></canvas>
+        <div class="sheet-rim"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { OklabPaperRenderer, PAPER_METRICS } from "./oklab-shader.js";
+    const canvas = document.getElementById("ogCanvas");
+    const renderer = new OklabPaperRenderer(canvas, {
+      bgSrgb: [0x18 / 255, 0x18 / 255, 0x1b / 255],
+      fgSrgb: [0xf4 / 255, 0xf4 / 255, 0xf5 / 255],
+      paperL: 1.0,
+      inkL: 0.0,
+      wipePos: 0.49,
+      wipeMode: 1.0,
+      wipeGlow: 1.0,
+      showBeam: 1.0,
+      uvWindow: [0.0, 0.01, 1.0, 0.872],
+      photoRect: PAPER_METRICS.photoRect,
+    });
+    document.fonts.ready.then(async () => {
+      await renderer.loadTexture("../assets/specimen/paper-sheet.png");
+      renderer.resize();
+      window.__OG_READY__ = true;
+    });
+  </script>
+</body>
+</html>

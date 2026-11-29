@@ -1,0 +1,1876 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>hoja — Terminal Paper &amp; LaTeX Reader</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Geist:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../tokens.css" />
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    /* Lit drafting desk ground (studio overhead key light + warm rim, never a flat void) */
+    .stage-root {
+      position: relative;
+      width: 100vw;
+      height: 100svh;
+      overflow: hidden;
+      background:
+        radial-gradient(ellipse 62% 58% at 64% 34%, var(--desk-glow) 0%, transparent 70%),
+        radial-gradient(ellipse 46% 42% at 24% 22%, rgba(248, 246, 241, 0.04) 0%, transparent 66%),
+        radial-gradient(ellipse 50% 42% at 50% 94%, rgba(249, 115, 22, 0.055) 0%, transparent 68%),
+        var(--bg);
+    }
+
+    /* Architectural drafting mat hairlines — 3% opacity, vanishes toward edges */
+    .desk-grid {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(to right, rgba(244, 244, 245, 0.032) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(244, 244, 245, 0.032) 1px, transparent 1px);
+      background-size: 72px 72px;
+      mask-image: radial-gradient(ellipse 75% 75% at 54% 48%, rgba(0, 0, 0, 0.85), transparent 85%);
+    }
+
+    /* Subtle film grain overlay to eliminate dark banding */
+    .film-grain {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0.03;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    /* Corner-anchored minimal editorial chrome */
+    .corner-top-left,
+    .corner-top-right,
+    .corner-bottom-left,
+    .corner-bottom-right {
+      position: absolute;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      font-family: var(--font-mono);
+      font-size: var(--text-micro);
+      letter-spacing: var(--tracking-micro);
+      text-transform: uppercase;
+      color: var(--terminal-muted);
+    }
+
+    .corner-top-left {
+      top: var(--gutter-y);
+      left: var(--gutter-x);
+    }
+
+    .corner-top-right {
+      top: var(--gutter-y);
+      right: var(--gutter-x);
+    }
+
+    .corner-bottom-left {
+      bottom: var(--gutter-y);
+      left: var(--gutter-x);
+    }
+
+    .corner-bottom-right {
+      bottom: var(--gutter-y);
+      right: var(--gutter-x);
+    }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+      text-decoration: none;
+      color: var(--fg);
+      text-transform: none;
+      letter-spacing: var(--tracking-wordmark);
+      font-weight: 600;
+      font-size: 1.05rem;
+    }
+
+    .brand-mark svg {
+      width: 24px;
+      height: 28px;
+      display: block;
+    }
+
+    .chapter-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.34rem 0.65rem;
+      border: 1px solid var(--rule-subtle);
+      border-radius: var(--radius-pill);
+      background: rgba(18, 18, 21, 0.72);
+      backdrop-filter: blur(8px);
+      font-variant-numeric: tabular-nums;
+      color: var(--fg);
+    }
+
+    .chapter-badge .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+
+    .micro-link {
+      color: var(--terminal-muted);
+      text-decoration: none;
+      transition: color var(--d-hover) var(--ease-out);
+    }
+
+    .micro-link:hover {
+      color: var(--fg);
+    }
+
+    .telemetry-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--terminal-subtle);
+    }
+
+    .telemetry-bar strong {
+      color: var(--terminal-muted);
+      font-weight: 500;
+    }
+
+    .telemetry-sep {
+      opacity: 0.35;
+    }
+
+    .chapter-view {
+      position: absolute;
+      inset: 0;
+      display: none;
+    }
+
+    .chapter-view.active {
+      display: grid;
+    }
+
+    /* ========================================================================
+     * CHAPTER 1 — Paper -> Terminal Ink
+     * ====================================================================== */
+    .ch1 {
+      grid-template-columns: minmax(340px, 0.88fr) minmax(520px, 1.12fr);
+      align-items: center;
+      gap: clamp(2rem, 4.5vw, 5rem);
+      padding: calc(var(--gutter-y) + 3.4rem) var(--gutter-x) calc(var(--gutter-y) + 2.6rem);
+    }
+
+    .ch1-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1.35rem;
+      max-width: 31rem;
+      z-index: 10;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+      font-family: var(--font-mono);
+      font-size: var(--text-micro);
+      letter-spacing: var(--tracking-micro);
+      text-transform: uppercase;
+      color: var(--terminal-muted);
+    }
+
+    .eyebrow::before {
+      content: "";
+      width: 14px;
+      height: 1px;
+      background: var(--accent);
+    }
+
+    .display-title {
+      font-family: var(--font-display);
+      font-weight: 400;
+      font-size: var(--text-display-hero);
+      line-height: var(--leading-display);
+      letter-spacing: var(--tracking-display);
+      color: var(--fg);
+      white-space: nowrap;
+    }
+
+    .display-title em {
+      font-style: italic;
+      color: #ffffff;
+    }
+
+    .lead-copy {
+      font-size: var(--text-body);
+      line-height: var(--leading-body);
+      letter-spacing: var(--tracking-body);
+      color: var(--terminal-muted);
+      max-width: var(--measure-lead);
+    }
+
+    .cmd-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      width: fit-content;
+      min-height: 44px;
+      padding: 0.6rem 0.95rem 0.6rem 1rem;
+      border: 1px solid var(--rule-strong);
+      border-radius: 8px;
+      background: rgba(24, 24, 27, 0.84);
+      font-family: var(--font-mono);
+      font-size: var(--text-code);
+      color: var(--fg);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
+    }
+
+    .cmd-pill .prompt {
+      color: var(--accent);
+      margin-right: 0.45rem;
+    }
+
+    .cmd-pill .arg {
+      color: var(--syn-arg);
+    }
+
+    .cmd-pill .tag {
+      font-size: 0.65rem;
+      letter-spacing: var(--tracking-micro);
+      text-transform: uppercase;
+      color: var(--terminal-subtle);
+      padding-left: 0.75rem;
+      border-left: 1px solid var(--rule-subtle);
+    }
+
+    .ch1-sheet-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      width: 100%;
+    }
+
+    /* Directional drafting-lamp glow illuminating the physical paper resting on dark slate */
+    .ch1-sheet-wrap::before {
+      content: "";
+      position: absolute;
+      width: 96%;
+      height: 94%;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 34% 34%, rgba(248, 246, 241, 0.12), transparent 52%),
+        radial-gradient(circle at 66% 58%, rgba(249, 115, 22, 0.065), transparent 58%);
+      filter: blur(30px);
+      pointer-events: none;
+    }
+
+    .paper-stage {
+      position: relative;
+      height: min(82svh, 742px);
+      aspect-ratio: 2040 / 2640;
+      border-radius: var(--radius-sheet);
+      box-shadow: var(--shadow-sheet);
+      overflow: visible;
+      cursor: ew-resize;
+    }
+
+    .paper-stage canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border-radius: var(--radius-sheet);
+    }
+
+    /* Subtle rim highlight matching paper vs dark glass halves */
+    .paper-rim {
+      position: absolute;
+      inset: 0;
+      border-radius: var(--radius-sheet);
+      pointer-events: none;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.22),
+        inset 0 0 0 1px rgba(244, 244, 245, 0.14);
+    }
+
+    .swatch {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      vertical-align: -1px;
+      margin-right: 0.35rem;
+    }
+
+    .swatch-paper {
+      background: var(--paper-cotton);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+    }
+
+    .swatch-glass {
+      background: var(--terminal-glass);
+      border: 1px solid rgba(244, 244, 245, 0.32);
+    }
+
+    /* Diegetic vernier labels anchored right to the optical scanline */
+    .wipe-vernier {
+      position: absolute;
+      top: -26px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      white-space: nowrap;
+      font-family: var(--font-mono);
+      font-size: 0.64rem;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      pointer-events: none;
+    }
+
+    .wipe-vernier .left-lbl {
+      color: #d4d4d8;
+    }
+
+    .wipe-vernier .tick {
+      width: 1px;
+      height: 14px;
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent-glow);
+    }
+
+    .wipe-vernier .right-lbl {
+      color: var(--accent);
+    }
+
+    .wipe-vernier-bottom {
+      position: absolute;
+      bottom: -24px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      white-space: nowrap;
+      font-family: var(--font-mono);
+      font-size: 0.62rem;
+      letter-spacing: 0.07em;
+      color: var(--terminal-subtle);
+      pointer-events: none;
+    }
+
+    .wipe-vernier-bottom strong {
+      color: var(--terminal-muted);
+      font-weight: 500;
+    }
+
+    /* ========================================================================
+     * CHAPTERS 2 & 3 — Shared Ghostty / Rex Split Terminal Stage
+     * ====================================================================== */
+    .ch-split {
+      grid-template-rows: auto 1fr;
+      gap: 1.25rem;
+      padding: calc(var(--gutter-y) + 2.9rem) var(--gutter-x) calc(var(--gutter-y) + 2.2rem);
+    }
+
+    .chapter-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 2rem;
+      padding-bottom: 0.35rem;
+    }
+
+    .chapter-head-left {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .chapter-title {
+      font-family: var(--font-display);
+      font-weight: 400;
+      font-size: var(--text-display-chapter);
+      line-height: var(--leading-chapter);
+      letter-spacing: var(--tracking-display);
+      color: var(--fg);
+    }
+
+    .chapter-title em {
+      font-style: italic;
+      color: #ffffff;
+    }
+
+    .chapter-note {
+      max-width: 34ch;
+      font-size: var(--text-body-sm);
+      line-height: 1.5;
+      color: var(--terminal-muted);
+      text-align: right;
+    }
+
+    .terminal-frame-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+      width: 100%;
+    }
+
+    /* Real Ghostty / Rex dark window chrome (matching assets/demo-math.png) */
+    .terminal-window {
+      position: relative;
+      width: min(100%, 1260px);
+      height: 100%;
+      max-height: 615px;
+      display: grid;
+      grid-template-rows: 34px 1fr;
+      border-radius: var(--radius-terminal);
+      border: 1px solid var(--rule-strong);
+      background: var(--terminal-glass);
+      box-shadow: var(--shadow-terminal);
+      overflow: hidden;
+    }
+
+    .terminal-titlebar {
+      display: grid;
+      grid-template-columns: 76px 1fr 180px;
+      align-items: center;
+      padding: 0 0.85rem;
+      background: var(--terminal-chrome);
+      border-bottom: 1px solid var(--rule-subtle);
+      font-family: var(--font-mono);
+      font-size: 0.69rem;
+      color: var(--terminal-subtle);
+    }
+
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .traffic-lights span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      opacity: 0.82;
+    }
+
+    .tl-r { background: #ff5f57; }
+    .tl-y { background: #febc2e; }
+    .tl-g { background: #28c840; }
+
+    .titlebar-tabs {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      min-width: 0;
+    }
+
+    .titlebar-tab {
+      padding: 0.18rem 0.65rem;
+      border-radius: 5px;
+      font-size: 0.68rem;
+      color: var(--terminal-subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .titlebar-tab.active {
+      background: rgba(244, 244, 245, 0.08);
+      color: var(--fg);
+    }
+
+    .titlebar-right {
+      text-align: right;
+      font-size: 0.64rem;
+      letter-spacing: 0.04em;
+      color: var(--terminal-subtle);
+    }
+
+    .terminal-split {
+      position: relative;
+      display: grid;
+      grid-template-columns: 1.24fr 1px 0.96fr;
+      min-height: 0;
+      height: 100%;
+    }
+
+    .split-divider {
+      background: rgba(244, 244, 245, 0.12);
+      height: 100%;
+    }
+
+    .pane-paper {
+      position: relative;
+      display: grid;
+      grid-template-rows: auto 1fr 28px;
+      background: #161619;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .crop-rail {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.34rem 0.85rem;
+      background: rgba(249, 115, 22, 0.06);
+      border-bottom: 1px solid rgba(249, 115, 22, 0.22);
+      font-family: var(--font-mono);
+      font-size: 0.63rem;
+      letter-spacing: 0.05em;
+      color: var(--terminal-muted);
+    }
+
+    .crop-rail .rail-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .crop-rail .pill {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .crop-rail .rail-right {
+      color: var(--terminal-subtle);
+    }
+
+    .crop-edge-left,
+    .crop-edge-right {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      pointer-events: none;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(249, 115, 22, 0.38) 0 4px,
+        transparent 4px 10px
+      );
+      z-index: 4;
+    }
+    .crop-edge-left { left: 10px; }
+    .crop-edge-right { right: 10px; }
+
+    .pane-canvas-slot {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .pane-canvas-slot canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Authentic hoja TUI status bar (exact format from assets/demo-math.png) */
+    .hoja-statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 0.85rem;
+      background: #141417;
+      border-top: 1px solid var(--rule-subtle);
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      color: var(--terminal-muted);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    .hoja-statusbar .mode-pill {
+      color: var(--fg);
+    }
+
+    .hoja-statusbar .hints {
+      color: var(--terminal-subtle);
+    }
+
+    /* Diegetic margin-crop overlay callout in Chapter 2 */
+    .crop-callout {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      z-index: 6;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.28rem 0.55rem;
+      border-radius: 4px;
+      border: 1px solid rgba(249, 115, 22, 0.42);
+      background: rgba(18, 18, 21, 0.86);
+      font-family: var(--font-mono);
+      font-size: 0.64rem;
+      letter-spacing: 0.04em;
+      color: var(--fg);
+    }
+
+    .crop-callout .accent {
+      color: var(--accent);
+    }
+
+    /* Chapter 3: exact 3px pixel rubber-band selection box over Equation (1) */
+    .rubber-band {
+      position: absolute;
+      z-index: 8;
+      border: 3px solid var(--accent);
+      background: rgba(249, 115, 22, 0.06);
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 0 24px rgba(249, 115, 22, 0.22);
+      pointer-events: none;
+    }
+
+    .rubber-band-tag {
+      position: absolute;
+      top: -24px;
+      left: -3px;
+      padding: 0.16rem 0.45rem;
+      border-radius: 3px;
+      background: var(--accent);
+      color: #09090b;
+      font-family: var(--font-mono);
+      font-size: 0.62rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .rubber-band-handle {
+      position: absolute;
+      width: 7px;
+      height: 7px;
+      background: #ffffff;
+      border: 1.5px solid var(--accent);
+    }
+    .rb-tl { top: -5px; left: -5px; }
+    .rb-tr { top: -5px; right: -5px; }
+    .rb-bl { bottom: -5px; left: -5px; }
+    .rb-br { bottom: -5px; right: -5px; }
+
+    /* Signature Moment #2: Lifted 2x region.png card in dedicated flow slot — crosses divider with ZERO text overlap */
+    .lifted-region-inline {
+      position: relative;
+      margin-left: -18px;
+      width: min(calc(100% + 14px), 372px);
+      padding: 0.44rem 0.58rem 0.42rem;
+      border-radius: 7px;
+      background: #ffffff;
+      box-shadow: var(--shadow-lifted-crop);
+      transform: rotate(-0.45deg);
+      z-index: 20;
+    }
+
+    .lifted-region-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 0.22rem;
+      font-family: var(--font-mono);
+      font-size: 0.58rem;
+      letter-spacing: 0.05em;
+      color: #52525b;
+      text-transform: uppercase;
+    }
+
+    .lifted-region-header strong {
+      color: var(--accent-deep);
+    }
+
+    .lifted-region-inline img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 3px;
+    }
+
+    /* Right coding agent pane (fx / Codex) */
+    .pane-agent {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 0.92rem 1.2rem;
+      background: #131316;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      line-height: 1.54;
+      color: var(--terminal-ink);
+      overflow: visible;
+      z-index: 12;
+    }
+
+    .agent-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 0.65rem;
+      border-bottom: 1px solid var(--rule-subtle);
+      font-size: 0.67rem;
+      color: var(--terminal-subtle);
+    }
+
+    .agent-header .agent-name {
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .agent-stream {
+      display: flex;
+      flex-direction: column;
+      gap: 0.78rem;
+      margin-top: 0.85rem;
+      flex: 1;
+    }
+
+    .agent-line {
+      color: var(--terminal-muted);
+    }
+
+    .agent-prompt {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .agent-path {
+      display: inline-block;
+      margin-top: 0.25rem;
+      padding: 0.3rem 0.52rem;
+      border-radius: 5px;
+      border: 1px solid rgba(249, 115, 22, 0.32);
+      background: rgba(249, 115, 22, 0.08);
+      color: #fed7aa;
+      font-size: 0.68rem;
+      word-break: break-all;
+    }
+
+    .code-card {
+      padding: 0.7rem 0.82rem;
+      border-radius: 6px;
+      border: 1px solid var(--rule-subtle);
+      background: #18181c;
+      font-size: 0.71rem;
+      line-height: 1.56;
+      overflow: hidden;
+    }
+
+    .code-card-label {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 0.42rem;
+      font-size: 0.6rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--terminal-subtle);
+    }
+
+    .syn-k { color: var(--syn-keyword); }
+    .syn-f { color: var(--syn-arg); }
+    .syn-s { color: var(--syn-str); }
+    .syn-o { color: var(--syn-flag); }
+    .syn-m { color: var(--syn-math); }
+    .syn-c { color: var(--syn-comment); }
+
+    .cursor-block {
+      display: inline-block;
+      width: 7px;
+      height: 13px;
+      vertical-align: -2px;
+      background: var(--accent);
+    }
+
+    .agent-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 0.6rem;
+      border-top: 1px solid var(--rule-subtle);
+      font-size: 0.64rem;
+      color: var(--terminal-subtle);
+    }
+
+    /* ========================================================================
+     * CHAPTER 4 — Live .md / .tex Watch + Monumental Wordmark Finale
+     * ====================================================================== */
+    .ch4 {
+      grid-template-rows: minmax(260px, 0.96fr) 1fr;
+      align-items: center;
+      gap: 1.35rem;
+      padding: calc(var(--gutter-y) + 2.7rem) var(--gutter-x) calc(var(--gutter-y) + 2.0rem);
+    }
+
+    .ch4-watch-window {
+      width: min(100%, 1160px);
+      height: 100%;
+      max-height: 365px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-rows: 32px 1fr;
+      border-radius: var(--radius-terminal);
+      border: 1px solid var(--rule-strong);
+      background: #161619;
+      box-shadow: var(--shadow-terminal);
+      overflow: hidden;
+    }
+
+    .ch4-watch-split {
+      display: grid;
+      grid-template-columns: 0.90fr 1px 1.24fr;
+      min-height: 0;
+    }
+
+    .ch4-source-pane {
+      padding: 0.95rem 1.15rem;
+      background: #121215;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      line-height: 1.62;
+      color: var(--terminal-muted);
+      overflow: hidden;
+    }
+
+    .ch4-preview-pane {
+      position: relative;
+      display: grid;
+      grid-template-rows: 1fr 26px;
+      background: #161619;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .ch4-preview-canvas-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.45rem 1.1rem;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .ch4-preview-canvas-wrap canvas {
+      height: 100%;
+      width: auto;
+      max-width: 100%;
+      aspect-ratio: 1340 / 870;
+      display: block;
+    }
+
+    .watch-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--syn-str);
+      font-size: 0.64rem;
+    }
+
+    .watch-pill::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--syn-str);
+    }
+
+    /* Finale: giant wordmark ABOVE the CTA commands, centered in lower half */
+    .ch4-finale {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1.35rem;
+      text-align: center;
+      width: 100%;
+      max-width: 780px;
+      margin: 0 auto;
+    }
+
+    .finale-wordmark-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 1rem;
+    }
+
+    .finale-wordmark-row svg {
+      width: 54px;
+      height: 62px;
+    }
+
+    .finale-wordmark {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      font-size: var(--text-display-finale);
+      line-height: 0.96;
+      letter-spacing: var(--tracking-wordmark);
+      color: var(--fg);
+    }
+
+    .finale-sub {
+      font-family: var(--font-display);
+      font-style: italic;
+      font-size: 1.65rem;
+      line-height: 1.1;
+      color: var(--terminal-muted);
+    }
+
+    .install-stack {
+      width: 100%;
+      max-width: 690px;
+      border-radius: 10px;
+      border: 1px solid var(--rule-strong);
+      background: rgba(18, 18, 22, 0.94);
+      overflow: hidden;
+      text-align: left;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);
+    }
+
+    .install-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.54rem 1rem;
+      border-bottom: 1px solid var(--rule-subtle);
+      font-family: var(--font-mono);
+      font-size: 0.77rem;
+    }
+
+    .install-row:last-child {
+      border-bottom: none;
+    }
+
+    .install-cmd {
+      display: flex;
+      align-items: baseline;
+      gap: 0.55rem;
+      min-width: 0;
+    }
+
+    .install-cmd .p {
+      color: var(--accent);
+      user-select: none;
+      flex-shrink: 0;
+    }
+
+    .install-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-shrink: 0;
+    }
+
+    .install-note {
+      font-size: 0.64rem;
+      color: var(--terminal-subtle);
+      white-space: nowrap;
+    }
+
+    .copy-chip {
+      padding: 0.14rem 0.42rem;
+      border-radius: 4px;
+      border: 1px solid var(--rule-subtle);
+      background: rgba(244, 244, 245, 0.04);
+      font-family: var(--font-mono);
+      font-size: 0.58rem;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--terminal-muted);
+    }
+
+    .finale-links {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 1.5rem;
+      font-family: var(--font-mono);
+      font-size: var(--text-micro);
+      letter-spacing: var(--tracking-micro);
+      text-transform: uppercase;
+      color: var(--terminal-muted);
+    }
+
+    .finale-links a {
+      color: var(--fg);
+      text-decoration: none;
+      border-bottom: 1px solid var(--rule-strong);
+      padding-bottom: 2px;
+      transition: border-color var(--d-hover) var(--ease-out), color var(--d-hover) var(--ease-out);
+    }
+
+    .finale-links a:hover {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    /* ========================================================================
+     * MOBILE RESPONSIVE (390x844 — Deliberate layout, zero overlap/clipping)
+     * ====================================================================== */
+    @media (max-width: 820px) {
+      :root {
+        --gutter-x: 1.1rem;
+        --gutter-y: 0.85rem;
+      }
+
+      .corner-bottom-left,
+      .corner-bottom-right {
+        font-size: 0.58rem;
+      }
+
+      .corner-bottom-right {
+        display: none;
+      }
+
+      /* Mobile Chapter 1 */
+      .ch1 {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto 1fr;
+        align-items: start;
+        gap: 0.9rem;
+        padding: 3.7rem var(--gutter-x) 2.5rem;
+      }
+
+      .ch1-copy {
+        gap: 0.65rem;
+        max-width: 100%;
+      }
+
+      .display-title {
+        font-size: 2.55rem;
+        line-height: 0.96;
+        white-space: normal;
+      }
+
+      .lead-copy {
+        font-size: 0.84rem;
+        line-height: 1.45;
+      }
+
+      .cmd-pill {
+        min-height: 38px;
+        padding: 0.42rem 0.72rem;
+        font-size: 0.72rem;
+      }
+
+      .ch1-sheet-wrap {
+        align-items: flex-start;
+        padding-top: 1.1rem;
+      }
+
+      .paper-stage {
+        height: min(50svh, 415px);
+        max-width: 100%;
+      }
+
+      .wipe-vernier {
+        top: -21px;
+        font-size: 0.56rem;
+      }
+
+      .wipe-vernier-bottom {
+        display: none;
+      }
+
+      /* Mobile Chapters 2 & 3 */
+      .ch-split {
+        gap: 0.65rem;
+        padding: 3.6rem var(--gutter-x) 2.3rem;
+      }
+
+      .chapter-head {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.35rem;
+      }
+
+      .chapter-title {
+        font-size: 2.05rem;
+      }
+
+      .chapter-note {
+        text-align: left;
+        font-size: 0.76rem;
+        max-width: 100%;
+      }
+
+      .terminal-window {
+        max-height: none;
+        height: 100%;
+        grid-template-rows: 28px 1fr;
+      }
+
+      .terminal-titlebar {
+        grid-template-columns: 52px 1fr;
+        padding: 0 0.6rem;
+      }
+
+      .titlebar-tabs {
+        justify-content: flex-start;
+        gap: 0.3rem;
+      }
+
+      .titlebar-tab {
+        padding: 0.14rem 0.45rem;
+        font-size: 0.6rem;
+        max-width: 140px;
+      }
+
+      .titlebar-right {
+        display: none;
+      }
+
+      .terminal-split {
+        grid-template-columns: 1fr;
+        grid-template-rows: 0.95fr 1px 1.05fr;
+      }
+
+      .split-divider {
+        width: 100%;
+        height: 1px;
+      }
+
+      .crop-rail {
+        padding: 0.24rem 0.55rem;
+        font-size: 0.54rem;
+      }
+
+      .crop-rail .rail-right {
+        display: none;
+      }
+
+      .hoja-statusbar {
+        font-size: 0.55rem;
+        padding: 0 0.55rem;
+      }
+
+      .hoja-statusbar .hints {
+        display: none;
+      }
+
+      .rubber-band-tag {
+        top: -20px;
+        font-size: 0.55rem;
+        padding: 0.12rem 0.36rem;
+      }
+
+      .pane-agent {
+        padding: 0.52rem 0.68rem;
+        font-size: 0.62rem;
+        line-height: 1.4;
+        overflow: hidden;
+      }
+
+      .agent-header {
+        padding-bottom: 0.34rem;
+        font-size: 0.58rem;
+      }
+
+      .agent-stream {
+        gap: 0.36rem;
+        margin-top: 0.36rem;
+      }
+
+      .agent-path {
+        font-size: 0.56rem;
+        padding: 0.18rem 0.38rem;
+      }
+
+      /* Mobile lifted region sits cleanly inline in flow — ZERO overlap! */
+      .lifted-region-inline {
+        margin-left: 0;
+        width: 100%;
+        padding: 0.26rem 0.4rem;
+        transform: none;
+      }
+
+      .lifted-region-header {
+        font-size: 0.49rem;
+        margin-bottom: 0.14rem;
+      }
+
+      .lifted-region-inline img {
+        max-height: 36px;
+      }
+
+      .code-card {
+        padding: 0.38rem 0.5rem;
+        font-size: 0.58rem;
+        line-height: 1.4;
+      }
+
+      .code-card-label {
+        font-size: 0.5rem;
+        margin-bottom: 0.2rem;
+      }
+
+      .agent-footer {
+        font-size: 0.54rem;
+        padding-top: 0.3rem;
+      }
+
+      /* Mobile Chapter 4 */
+      .ch4 {
+        grid-template-rows: auto 1fr;
+        gap: 0.9rem;
+        padding: 3.45rem var(--gutter-x) 2.1rem;
+      }
+
+      .ch4-watch-window {
+        height: 245px;
+        max-height: 245px;
+      }
+
+      .ch4-watch-split {
+        grid-template-columns: 1fr;
+      }
+
+      .ch4-source-pane,
+      .ch4-watch-split .split-divider {
+        display: none;
+      }
+
+      .ch4-preview-canvas-wrap {
+        padding: 0.35rem 0.5rem;
+      }
+
+      .ch4-finale {
+        gap: 0.72rem;
+      }
+
+      .finale-wordmark-row svg {
+        width: 34px;
+        height: 40px;
+      }
+
+      .finale-wordmark {
+        font-size: 2.75rem;
+      }
+
+      .finale-sub {
+        font-size: 1.15rem;
+      }
+
+      .install-row {
+        padding: 0.46rem 0.68rem;
+        font-size: 0.64rem;
+        line-height: 1.42;
+      }
+
+      .install-cmd {
+        white-space: normal;
+        word-break: break-word;
+      }
+
+      .install-right {
+        display: none;
+      }
+
+      .finale-links {
+        gap: 1rem;
+        font-size: 0.6rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="stage-root" id="stageRoot">
+    <div class="desk-grid" aria-hidden="true"></div>
+    <div class="film-grain" aria-hidden="true"></div>
+
+    <!-- Minimal Corner Chrome (never competes with focal object) -->
+    <header class="corner-top-left">
+      <a class="brand-mark" href="#top" aria-label="hoja home">
+        <svg viewBox="0 0 56 64" fill="none" aria-hidden="true">
+          <rect x="6" y="6" width="44" height="52" rx="6" fill="#18181B" stroke="#F4F4F5" stroke-width="2.2"/>
+          <path d="M36 6V18C36 19.1046 36.8954 20 38 20H50" stroke="#F4F4F5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M36 6L50 20" stroke="#F4F4F5" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M15 26H31" stroke="#A1A1AA" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M15 35H25L21 39.5L25 44H15" stroke="#F97316" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M30 39.5H40" stroke="#F4F4F5" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M15 50H35" stroke="#52525B" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+        <span>hoja</span>
+      </a>
+    </header>
+
+    <div class="corner-top-right">
+      <div class="chapter-badge" id="chapterBadge">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="chapterCounter">01 / 04</span>
+      </div>
+      <a class="micro-link" href="https://github.com/crafter-station/hoja">GitHub</a>
+    </div>
+
+    <div class="corner-bottom-left">
+      <div class="telemetry-bar" id="telemetryBar">
+        <strong>OKLab 64³</strong>
+        <span class="telemetry-sep">·</span>
+        <span>L 1.00 → 0.21</span>
+        <span class="telemetry-sep">·</span>
+        <span>ΔH 0.0°</span>
+      </div>
+    </div>
+
+    <div class="corner-bottom-right" id="scrollHint">
+      <span>Scroll to scrub</span>
+      <span aria-hidden="true">↓</span>
+    </div>
+
+    <!-- ======================================================================
+         CHAPTER 1: Paper -> Terminal Ink (Live GLSL OKLab Shader)
+         ====================================================================== -->
+    <section class="chapter-view ch1" id="ch1" aria-label="Chapter 1: Paper to Terminal Ink">
+      <div class="ch1-copy">
+        <div class="eyebrow">Ghostty &amp; Rex · Kitty Graphics</div>
+        <h1 class="display-title">
+          Papers that belong<br /><em>in terminal glass.</em>
+        </h1>
+        <p class="lead-copy">
+          Pixel-exact arXiv PDFs and live LaTeX in your terminal theme. A 64³ OKLab transfer maps cotton paper to dark glass while colored plots keep their hue and photos stay untouched.
+        </p>
+        <div class="cmd-pill">
+          <span><span class="prompt">$</span>hoja <span class="arg">1706.03762</span></span>
+          <span class="tag">MIT · v0.1.0</span>
+        </div>
+      </div>
+
+      <div class="ch1-sheet-wrap">
+        <div class="paper-stage" id="ch1PaperStage">
+          <div class="wipe-vernier" id="ch1VernierTop">
+            <span class="left-lbl"><span class="swatch swatch-paper"></span>Paper · L 1.00</span>
+            <span class="tick"></span>
+            <span class="right-lbl"><span class="swatch swatch-glass"></span>OKLab Theme · #18181b</span>
+          </div>
+          <canvas id="canvasCh1" aria-label="Live OKLab ink transfer rendering of a typeset arXiv paper"></canvas>
+          <div class="paper-rim" aria-hidden="true"></div>
+          <div class="wipe-vernier-bottom" id="ch1VernierBottom">
+            <span>src/recolor.rs</span>
+            <span>·</span>
+            <strong>chroma gate w = smoothstep(0.03, 0.08, C)</strong>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================================================================
+         CHAPTER 2: Margins -> Split Pane (Same sheet auto-cropped & zoomed)
+         ====================================================================== -->
+    <section class="chapter-view ch-split" id="ch2" aria-label="Chapter 2: Margins to Split Pane">
+      <div class="chapter-head">
+        <div class="chapter-head-left">
+          <div class="eyebrow">02 · Odd/Even Auto-Crop &amp; Split</div>
+          <h2 class="chapter-title">Strip the margins. <em>Keep every symbol.</em></h2>
+        </div>
+        <p class="chapter-note">
+          Auto-crop drops single-page arXiv stamps and trims 26% horizontal whitespace so Equation (1) fills a narrow split beside your agent.
+        </p>
+      </div>
+
+      <div class="terminal-frame-wrap">
+        <div class="terminal-window">
+          <div class="terminal-titlebar">
+            <div class="traffic-lights"><span class="tl-r"></span><span class="tl-y"></span><span class="tl-g"></span></div>
+            <div class="titlebar-tabs">
+              <span class="titlebar-tab active">hoja 2611.00402</span>
+              <span class="titlebar-tab">fx · transformer</span>
+            </div>
+            <div class="titlebar-right">Ghostty · split 1/2</div>
+          </div>
+
+          <div class="terminal-split">
+            <div class="pane-paper">
+              <div class="crop-rail">
+                <span class="rail-left">
+                  <span class="pill">AUTO-CROP</span>
+                  <span>−25.9% margin · arXiv stamp stripped</span>
+                </span>
+                <span class="rail-right">fit-w · 148%</span>
+              </div>
+              <div class="pane-canvas-slot">
+                <span class="crop-edge-left" aria-hidden="true"></span>
+                <span class="crop-edge-right" aria-hidden="true"></span>
+                <canvas id="canvasCh2" aria-label="Auto-cropped paper zoomed on Equation 1 in dark terminal glass"></canvas>
+              </div>
+              <div class="hoja-statusbar">
+                <span>2611.00402.pdf &nbsp; p 1/1 &nbsp; 148% &nbsp; <span class="mode-pill">[fit-w|crop|theme]</span></span>
+                <span class="hints">/: find &nbsp; o: outline &nbsp; +/-: zoom &nbsp; y/drag: agent</span>
+              </div>
+            </div>
+
+            <div class="split-divider" aria-hidden="true"></div>
+
+            <div class="pane-agent">
+              <div class="agent-header">
+                <span class="agent-name">fx · claude-opus</span>
+                <span>~/src/transformer · main</span>
+              </div>
+
+              <div class="agent-stream">
+                <div class="agent-line">
+                  <span class="agent-prompt">›</span> Opened <span class="syn-f">src/attention.rs</span> (142 lines)
+                </div>
+
+                <div class="code-card">
+                  <div class="code-card-label">
+                    <span>src/attention.rs</span>
+                    <span>rust</span>
+                  </div>
+<span class="syn-k">pub fn</span> <span class="syn-f">scaled_dot_product</span>(q: &amp;Tensor, k: &amp;Tensor, v: &amp;Tensor) -&gt; Tensor {<br/>
+&nbsp;&nbsp;<span class="syn-k">let</span> d_k = k.dim(-<span class="syn-o">1</span>) <span class="syn-k">as</span> <span class="syn-f">f32</span>;<br/>
+&nbsp;&nbsp;<span class="syn-c">// TODO: verify scaling &amp; mask order against Eq (1)</span><br/>
+&nbsp;&nbsp;<span class="syn-k">let</span> scores = q.matmul(&amp;k.t()) / d_k.sqrt();<br/>
+&nbsp;&nbsp;scores.softmax(-<span class="syn-o">1</span>).matmul(v)<br/>
+}
+                </div>
+
+                <div class="agent-line">
+                  <span class="agent-prompt">›</span> Drag a box on the left pane to paste an equation crop <span class="cursor-block" aria-hidden="true"></span>
+                </div>
+              </div>
+
+              <div class="agent-footer">
+                <span>OSC 52 clipboard ready</span>
+                <span>Kitty Graphics · 2× DPI</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================================================================
+         CHAPTER 3: Equation -> Agent Handoff (3px Rubber-Band + 2x region.png)
+         ====================================================================== -->
+    <section class="chapter-view ch-split" id="ch3" aria-label="Chapter 3: Equation to Agent Handoff">
+      <div class="chapter-head">
+        <div class="chapter-head-left">
+          <div class="eyebrow">03 · Pixel Region Agent Handoff</div>
+          <h2 class="chapter-title">Drag an equation. <em>Paste exact pixels.</em></h2>
+        </div>
+        <p class="chapter-note">
+          Raw PDF text layers mangle math. A 3px drag writes a crisp 2× paper-ink crop and copies its path over OSC 52 straight into your agent.
+        </p>
+      </div>
+
+      <div class="terminal-frame-wrap">
+        <div class="terminal-window">
+          <div class="terminal-titlebar">
+            <div class="traffic-lights"><span class="tl-r"></span><span class="tl-y"></span><span class="tl-g"></span></div>
+            <div class="titlebar-tabs">
+              <span class="titlebar-tab active">hoja 2611.00402</span>
+              <span class="titlebar-tab active">fx · handoff</span>
+            </div>
+            <div class="titlebar-right">OSC 52 · 2× PNG</div>
+          </div>
+
+          <div class="terminal-split">
+            <div class="pane-paper" style="grid-template-rows: 1fr 28px;">
+              <div class="pane-canvas-slot" id="ch3CanvasSlot">
+                <canvas id="canvasCh3" aria-label="Equation 1 selected with a 3px orange rubber-band box"></canvas>
+                <!-- Positioned dynamically to match PAPER_METRICS.eqSelectRect inside zoomEqWindow -->
+                <div class="rubber-band" id="eqRubberBand">
+                  <div class="rubber-band-tag">684 × 192 px · 2× region.png</div>
+                  <span class="rubber-band-handle rb-tl"></span>
+                  <span class="rubber-band-handle rb-tr"></span>
+                  <span class="rubber-band-handle rb-bl"></span>
+                  <span class="rubber-band-handle rb-br"></span>
+                </div>
+              </div>
+              <div class="hoja-statusbar">
+                <span>handoff → ~/.cache/hoja/handoff/1764389120-p1/region.png</span>
+                <span class="hints">copied via OSC 52</span>
+              </div>
+            </div>
+
+            <div class="split-divider" aria-hidden="true"></div>
+
+            <div class="pane-agent">
+              <div class="agent-header">
+                <span class="agent-name">fx · claude-opus</span>
+                <span>1 image attached</span>
+              </div>
+
+              <div class="agent-stream">
+                <div class="agent-line">
+                  <span class="agent-prompt">›</span> Check scaling factor against this crop:<br/>
+                  <span class="agent-path">~/.cache/hoja/handoff/1764389120-p1/region.png</span>
+                </div>
+
+                <!-- Signature Moment #2: Real 2x cropped Equation (1) bridging across the divider with ZERO overlap -->
+                <div class="lifted-region-inline" aria-label="Lifted 2x region.png crop of Equation 1">
+                  <div class="lifted-region-header">
+                    <span><strong>region.png</strong> · 2× paper ink</span>
+                    <span>OSC 52 →</span>
+                  </div>
+                  <img src="../assets/specimen/region-eq1.png" alt="Attention(Q, K, V) = softmax(Q K^T / sqrt(d_k)) V (1)" />
+                </div>
+
+                <div class="code-card">
+                  <div class="code-card-label">
+                    <span>Extracted Exact LaTeX</span>
+                    <span>Equation (1)</span>
+                  </div>
+<span class="syn-m">\operatorname{Attention}(Q, K, V) =</span><br/>
+&nbsp;&nbsp;<span class="syn-m">\operatorname{softmax}\!\left(\frac{Q K^\top}{\sqrt{d_k}}\right) V</span>
+                </div>
+
+                <div class="code-card">
+                  <div class="code-card-label">
+                    <span>Verified against src/attention.rs</span>
+                    <span>match</span>
+                  </div>
+<span class="syn-s">+ scale = (d_k as f32).sqrt().recip();</span><br/>
+<span class="syn-c">// Denominator matches √d_k before row-wise softmax.</span>
+                </div>
+              </div>
+
+              <div class="agent-footer">
+                <span>region.png · selection.md · meta.json</span>
+                <span>11 ms bundle</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================================================================
+         CHAPTER 4: Live .md / .tex Watch + Monumental Wordmark Finale
+         ====================================================================== -->
+    <section class="chapter-view ch4" id="ch4" aria-label="Chapter 4: Live Markdown and LaTeX Watch plus Install">
+      <div class="ch4-watch-window">
+        <div class="terminal-titlebar">
+          <div class="traffic-lights"><span class="tl-r"></span><span class="tl-y"></span><span class="tl-g"></span></div>
+          <div class="titlebar-tabs">
+            <span class="titlebar-tab">sample-math.md</span>
+            <span class="titlebar-tab active">hoja --watch</span>
+          </div>
+          <div class="titlebar-right"><span class="watch-pill">typst · 98 ms</span></div>
+        </div>
+
+        <div class="ch4-watch-split">
+          <div class="ch4-source-pane" aria-label="Markdown and LaTeX source buffer">
+<span class="syn-o"># Attention Notes</span><br/><br/>
+Scaled dot-product attention maps a query<br/>
+<span class="syn-m">$Q \in \mathbb{R}^{n \times d_k}$</span> and key-value pairs <span class="syn-m">$(K, V)$</span>:<br/><br/>
+<span class="syn-m">$$\operatorname{Attention}(Q, K, V) =</span><br/>
+&nbsp;&nbsp;<span class="syn-m">\operatorname{softmax}\!\left(\frac{Q K^T}{\sqrt{d_k}}\right) V$$</span><br/><br/>
+<span class="syn-o">## Multi-Head Attention</span><br/>
+<span class="syn-c">| Hyperparameter | Base | Big |</span><br/>
+<span class="syn-c">| $d_{\text{model}}$ | 512 | 1024 |</span>
+          </div>
+
+          <div class="split-divider" aria-hidden="true"></div>
+
+          <div class="ch4-preview-pane">
+            <div class="ch4-preview-canvas-wrap">
+              <canvas id="canvasCh4" aria-label="Live OKLab render of fixtures/sample-math.md"></canvas>
+            </div>
+            <div class="hoja-statusbar">
+              <span>sample-math.md &nbsp; p 1/1 &nbsp; 100% &nbsp; <span class="mode-pill">[fit-w|crop|theme]</span></span>
+              <span class="hints">cmarker + mitex · 98 ms warm</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Finale: Giant wordmark ABOVE copyable install block, centered -->
+      <div class="ch4-finale">
+        <div class="finale-wordmark-row">
+          <svg viewBox="0 0 56 64" fill="none" aria-hidden="true">
+            <rect x="6" y="6" width="44" height="52" rx="6" fill="#18181B" stroke="#F4F4F5" stroke-width="2.2"/>
+            <path d="M36 6V18C36 19.1046 36.8954 20 38 20H50" stroke="#F4F4F5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M36 6L50 20" stroke="#F4F4F5" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M15 26H31" stroke="#A1A1AA" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M15 35H25L21 39.5L25 44H15" stroke="#F97316" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M30 39.5H40" stroke="#F4F4F5" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M15 50H35" stroke="#52525B" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+          <span class="finale-wordmark">hoja</span>
+        </div>
+
+        <p class="finale-sub">Read papers where you write code.</p>
+
+        <div class="install-stack" role="region" aria-label="Install and launch commands">
+          <div class="install-row">
+            <span class="install-cmd"><span class="p">$</span><span>cargo install <span class="syn-o">--git</span> <span class="syn-arg">https://github.com/crafter-station/hoja</span></span></span>
+            <span class="install-right"><span class="install-note">Rust · MIT</span><span class="copy-chip">copy</span></span>
+          </div>
+          <div class="install-row">
+            <span class="install-cmd"><span class="p">$</span><span>hoja <span class="syn-s">setup</span></span></span>
+            <span class="install-right"><span class="install-note">SHA-256 verified libpdfium</span><span class="copy-chip">copy</span></span>
+          </div>
+          <div class="install-row">
+            <span class="install-cmd"><span class="p">$</span><span>hoja <span class="syn-arg">1706.03762</span></span></span>
+            <span class="install-right"><span class="install-note">arXiv · PDF · .md · .tex</span><span class="copy-chip">copy</span></span>
+          </div>
+          <div class="install-row">
+            <span class="install-cmd"><span class="p">$</span><span>hoja <span class="syn-s">rex install</span></span></span>
+            <span class="install-right"><span class="install-note">Cmd+Shift+P palette</span><span class="copy-chip">copy</span></span>
+          </div>
+        </div>
+
+        <nav class="finale-links" aria-label="Project links">
+          <a href="https://github.com/crafter-station/hoja">GitHub</a>
+          <a href="https://crafter.run">Crafter Station</a>
+          <span>MIT License · v0.1.0</span>
+        </nav>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { OklabPaperRenderer, PAPER_METRICS } from "./oklab-shader.js";
+
+    const params = new URLSearchParams(window.location.search);
+    const initialChapter = Math.min(4, Math.max(1, Number(params.get("chapter") || 1)));
+    const wipeOverride = params.has("wipe") ? Number(params.get("wipe")) : 0.49;
+
+    const WORLDS = {
+      1: {
+        bg: "var(--world-ch1-bg)",
+        glow: "var(--world-ch1-glow)",
+        counter: "01 / 04",
+        telemetry: "<strong>OKLab 64³</strong><span class='telemetry-sep'>·</span><span>L 1.00 → 0.21</span><span class='telemetry-sep'>·</span><span>ΔH 0.0°</span>",
+        hint: "Scroll to scrub ↓",
+      },
+      2: {
+        bg: "var(--world-ch2-bg)",
+        glow: "var(--world-ch2-glow)",
+        counter: "02 / 04",
+        telemetry: "<strong>Auto-Crop</strong><span class='telemetry-sep'>·</span><span>−25.9% margin</span><span class='telemetry-sep'>·</span><span>fit-w 148%</span>",
+        hint: "02 · Margins → Split ↓",
+      },
+      3: {
+        bg: "var(--world-ch3-bg)",
+        glow: "var(--world-ch3-glow)",
+        counter: "03 / 04",
+        telemetry: "<strong>Handoff</strong><span class='telemetry-sep'>·</span><span>2× region.png</span><span class='telemetry-sep'>·</span><span>OSC 52</span>",
+        hint: "03 · Equation → Agent ↓",
+      },
+      4: {
+        bg: "var(--world-ch4-bg)",
+        glow: "var(--world-ch4-glow)",
+        counter: "04 / 04",
+        telemetry: "<strong>Live Watch</strong><span class='telemetry-sep'>·</span><span>typst + mitex</span><span class='telemetry-sep'>·</span><span>98 ms warm</span>",
+        hint: "hoja.crafter.run",
+      },
+    };
+
+    const renderers = {};
+
+    function computeZoomWindowForCanvas(canvas, baseWindow) {
+      // Preserve exact document aspect ratio inside the terminal pane without stretching!
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1) return baseWindow;
+      const paneAspect = rect.width / rect.height;
+      const [x0, , x1] = baseWindow;
+      const winW = x1 - x0;
+      const winH = (winW * PAPER_METRICS.aspect) / paneAspect;
+      // Frame cleanly starting right above Section 1 so Abstract never peeks at top edge
+      const eqCenterY = 0.378;
+      let ny0 = eqCenterY - winH * 0.25;
+      ny0 = Math.max(0.282, Math.min(ny0, 1.0 - winH));
+      return [x0, ny0, x1, ny0 + winH];
+    }
+
+    function positionRubberBand(windowRect) {
+      const box = document.getElementById("eqRubberBand");
+      if (!box) return;
+      const [wx0, wy0, wx1, wy1] = windowRect;
+      const [ex0, ey0, ex1, ey1] = PAPER_METRICS.eqSelectRect;
+      const leftPct = ((ex0 - wx0) / (wx1 - wx0)) * 100;
+      const topPct = ((ey0 - wy0) / (wy1 - wy0)) * 100;
+      const widthPct = ((ex1 - ex0) / (wx1 - wx0)) * 100;
+      const heightPct = ((ey1 - ey0) / (wy1 - wy0)) * 100;
+      box.style.left = `${leftPct}%`;
+      box.style.top = `${topPct}%`;
+      box.style.width = `${widthPct}%`;
+      box.style.height = `${heightPct}%`;
+    }
+
+    function updateCh1Vernier(wipePos) {
+      const topV = document.getElementById("ch1VernierTop");
+      const botV = document.getElementById("ch1VernierBottom");
+      if (topV) topV.style.left = `${wipePos * 100}%`;
+      if (botV) botV.style.left = `${wipePos * 100}%`;
+    }
+
+    async function activateChapter(ch) {
+      document.querySelectorAll(".chapter-view").forEach((el) => el.classList.remove("active"));
+      const section = document.getElementById(`ch${ch}`);
+      if (section) section.classList.add("active");
+
+      const meta = WORLDS[ch];
+      document.documentElement.style.setProperty("--bg", meta.bg);
+      document.documentElement.style.setProperty("--desk-glow", meta.glow);
+      document.getElementById("chapterCounter").textContent = meta.counter;
+      document.getElementById("telemetryBar").innerHTML = meta.telemetry;
+      document.getElementById("scrollHint").textContent = meta.hint;
+
+      // Initialize / resize active WebGL2 renderer
+      if (ch === 1) {
+        const canvas = document.getElementById("canvasCh1");
+        if (!renderers[1]) {
+          renderers[1] = new OklabPaperRenderer(canvas, {
+            wipePos: wipeOverride,
+            wipeMode: 1.0,
+            wipeGlow: 1.0,
+            showBeam: 1.0,
+            uvWindow: PAPER_METRICS.fullWindow,
+            photoRect: PAPER_METRICS.photoRect,
+          });
+          await renderers[1].loadTexture("../assets/specimen/paper-sheet.png");
+        }
+        renderers[1].resize();
+        updateCh1Vernier(renderers[1].state.wipePos);
+      } else if (ch === 2) {
+        const canvas = document.getElementById("canvasCh2");
+        if (!renderers[2]) {
+          renderers[2] = new OklabPaperRenderer(canvas, {
+            wipePos: 1.0,
+            wipeMode: 0.0,
+            showBeam: 0.0,
+            photoRect: PAPER_METRICS.photoRect,
+          });
+          await renderers[2].loadTexture("../assets/specimen/paper-sheet.png");
+        }
+        const win = computeZoomWindowForCanvas(canvas, PAPER_METRICS.cropWindow);
+        renderers[2].setState({ uvWindow: win });
+        renderers[2].resize();
+      } else if (ch === 3) {
+        const canvas = document.getElementById("canvasCh3");
+        if (!renderers[3]) {
+          renderers[3] = new OklabPaperRenderer(canvas, {
+            wipePos: 1.0,
+            wipeMode: 0.0,
+            showBeam: 0.0,
+            photoRect: PAPER_METRICS.photoRect,
+            selectRect: PAPER_METRICS.eqSelectRect,
+            dimOutside: 1.0,
+          });
+          await renderers[3].loadTexture("../assets/specimen/paper-sheet.png");
+        }
+        const win = computeZoomWindowForCanvas(canvas, PAPER_METRICS.cropWindow);
+        renderers[3].setState({ uvWindow: win });
+        renderers[3].resize();
+        positionRubberBand(win);
+      } else if (ch === 4) {
+        const canvas = document.getElementById("canvasCh4");
+        if (!renderers[4]) {
+          renderers[4] = new OklabPaperRenderer(canvas, {
+            wipePos: 1.0,
+            wipeMode: 0.0,
+            showBeam: 0.0,
+            uvWindow: [0.025, 0.03, 0.94, 0.96],
+            photoRect: [0.0, 0.0, 0.0, 0.0],
+          });
+          await renderers[4].loadTexture("../assets/specimen/sample-math.png");
+        }
+        renderers[4].resize();
+      }
+
+      window.__HOJA_STILL_READY__ = ch;
+    }
+
+    // Interactive horizontal scrub on Chapter 1 paper sheet
+    const ch1Stage = document.getElementById("ch1PaperStage");
+    let scrubbing = false;
+    const scrubFromEvent = (e) => {
+      if (!renderers[1]) return;
+      const rect = ch1Stage.getBoundingClientRect();
+      const x = Math.max(0.04, Math.min(0.96, (e.clientX - rect.left) / rect.width));
+      renderers[1].setState({ wipePos: x });
+      updateCh1Vernier(x);
+    };
+    ch1Stage?.addEventListener("pointerdown", (e) => {
+      scrubbing = true;
+      ch1Stage.setPointerCapture(e.pointerId);
+      scrubFromEvent(e);
+    });
+    ch1Stage?.addEventListener("pointermove", (e) => {
+      if (scrubbing) scrubFromEvent(e);
+    });
+    ch1Stage?.addEventListener("pointerup", () => { scrubbing = false; });
+
+    // Interactive click-to-cycle chapters on badge + click-to-copy CLI commands
+    document.getElementById("chapterBadge")?.addEventListener("click", () => {
+      const cur = window.__HOJA_STILL_READY__ || initialChapter;
+      const next = cur >= 4 ? 1 : cur + 1;
+      activateChapter(next);
+    });
+    document.getElementById("chapterBadge").style.cursor = "pointer";
+
+    document.querySelectorAll(".install-row").forEach((row) => {
+      row.style.cursor = "pointer";
+      row.addEventListener("click", async () => {
+        const text = row.querySelector(".install-cmd span:last-child")?.textContent?.trim();
+        const chip = row.querySelector(".copy-chip");
+        if (text && navigator.clipboard) {
+          try {
+            await navigator.clipboard.writeText(text);
+            if (chip) {
+              chip.textContent = "copied";
+              chip.style.color = "var(--accent)";
+              setTimeout(() => {
+                chip.textContent = "copy";
+                chip.style.color = "";
+              }, 1400);
+            }
+          } catch {}
+        }
+      });
+    });
+
+    // Keyboard shortcuts 1-4 for interactive review
+    window.addEventListener("keydown", (e) => {
+      if (["1", "2", "3", "4"].includes(e.key)) {
+        activateChapter(Number(e.key));
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      const current = window.__HOJA_STILL_READY__ || initialChapter;
+      activateChapter(current);
+    });
+
+    // Wait for fonts before locking ready flag
+    document.fonts.ready.then(() => {
+      activateChapter(initialChapter);
+    });
+  </script>
+</body>
+</html>

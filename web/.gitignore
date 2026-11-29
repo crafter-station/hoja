@@ -1,0 +1,8 @@
+.next/
+node_modules/
+.vercel/
+out/
+stills/seams/
+stills/round*/
+.vercel
+.env*
