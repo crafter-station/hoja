@@ -137,6 +137,66 @@ export default function AboutPage() {
 
       <div style={{ maxWidth: "52rem", margin: "0 auto" }}>
         <nav
+          aria-label="Site"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "1rem",
+            fontFamily: "var(--font-mono)",
+            fontSize: "var(--text-micro)",
+            letterSpacing: "var(--tracking-micro)",
+            textTransform: "uppercase",
+            color: "var(--terminal-subtle)",
+            marginBottom: "2.2rem",
+          }}
+        >
+          <Link
+            href="/"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              minHeight: "40px",
+              color: "var(--terminal-muted)",
+              textDecoration: "none",
+            }}
+          >
+            <span aria-hidden="true" style={{ marginRight: "0.4rem" }}>
+              ←
+            </span>
+            Back to demo
+          </Link>
+          <div style={{ display: "flex", alignItems: "center", gap: "1.1rem" }}>
+            <Link
+              href="/docs"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                minHeight: "40px",
+                color: "var(--fg)",
+                textDecoration: "none",
+              }}
+            >
+              Docs
+            </Link>
+            <a
+              href="https://github.com/crafter-station/hoja"
+              target="_blank"
+              rel="noreferrer"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                minHeight: "40px",
+                color: "var(--fg)",
+                textDecoration: "none",
+              }}
+            >
+              GitHub
+            </a>
+          </div>
+        </nav>
+
+        <nav
           aria-label="Breadcrumb"
           style={{
             display: "flex",
@@ -290,6 +350,12 @@ export default function AboutPage() {
         >
           <Link href="/" style={{ color: "var(--fg)", textDecoration: "none" }}>
             Interactive Demo
+          </Link>
+          <Link
+            href="/docs"
+            style={{ color: "var(--fg)", textDecoration: "none" }}
+          >
+            Docs
           </Link>
           <a
             href="https://github.com/crafter-station/hoja"
