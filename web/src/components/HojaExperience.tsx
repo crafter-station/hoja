@@ -842,6 +842,9 @@ export function HojaExperience() {
           >
             Install
           </button>
+          <a className="chrome-link" href="/docs">
+            Docs
+          </a>
           <a
             className="chrome-link"
             href="https://github.com/crafter-station/hoja"
@@ -1432,6 +1435,7 @@ export function HojaExperience() {
           </p>
 
           <nav className="finale-links" aria-label="Project links">
+            <a href="/docs">Docs</a>
             <a href="/about">About &amp; FAQ</a>
             <a
               href="https://github.com/crafter-station/hoja"

@@ -1,0 +1,1520 @@
+import DocsCopyBlock from "@/components/DocsCopyBlock";
+import { ENTITY_IDS, OG_ALT, SITE_URL } from "@/lib/site-copy";
+import type { Metadata } from "next";
+import Link from "next/link";
+import type { ReactNode } from "react";
+
+const DOCS_PAGE_ID = `${SITE_URL}/docs#page`;
+const DOCS_BREADCRUMB_ID = `${SITE_URL}/docs#breadcrumb`;
+
+const DOCS_DESCRIPTION =
+  "Install hoja v0.2.0, read any PDF or arXiv paper in your terminal, run live LaTeX and Markdown, and hand exact equations to a coding agent.";
+
+const DOCS_GRAPH = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": ENTITY_IDS.organization,
+      name: "Crafter Station",
+      url: "https://crafter.run",
+    },
+    {
+      "@type": "Person",
+      "@id": ENTITY_IDS.person,
+      name: "Railly Hugo",
+      url: "https://www.railly.dev",
+    },
+    {
+      "@type": "TechArticle",
+      "@id": DOCS_PAGE_ID,
+      headline: "hoja documentation",
+      name: "Documentation | hoja",
+      description: DOCS_DESCRIPTION,
+      url: `${SITE_URL}/docs`,
+      inLanguage: "en",
+      isPartOf: { "@id": ENTITY_IDS.website },
+      mainEntityOfPage: { "@id": DOCS_PAGE_ID },
+      about: { "@type": "SoftwareApplication", "@id": ENTITY_IDS.app },
+      breadcrumb: { "@id": DOCS_BREADCRUMB_ID },
+      author: { "@id": ENTITY_IDS.person },
+      publisher: { "@id": ENTITY_IDS.organization },
+      version: "0.2.0",
+      dateModified: "2026-11-29",
+      proficiencyLevel: "Expert",
+      dependencies:
+        "macOS or Linux terminal with Kitty Graphics Protocol and OSC 10/11 support",
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": DOCS_BREADCRUMB_ID,
+      itemListElement: [
+        {
+          "@type": "ListItem",
+          position: 1,
+          name: "hoja",
+          item: SITE_URL,
+        },
+        {
+          "@type": "ListItem",
+          position: 2,
+          name: "Docs",
+          item: `${SITE_URL}/docs`,
+        },
+      ],
+    },
+  ],
+};
+
+export const metadata: Metadata = {
+  title: "Documentation | hoja",
+  description: DOCS_DESCRIPTION,
+  alternates: {
+    canonical: "/docs",
+  },
+  openGraph: {
+    title: "Documentation | hoja",
+    description: DOCS_DESCRIPTION,
+    url: "/docs",
+    siteName: "hoja",
+    type: "article",
+    images: [
+      {
+        url: "/og.png",
+        width: 1200,
+        height: 630,
+        alt: OG_ALT,
+      },
+    ],
+  },
+};
+
+const TOC = [
+  { id: "quick-start", label: "Quick start" },
+  { id: "arxiv", label: "arXiv reading desk" },
+  { id: "pdf", label: "Any PDF" },
+  { id: "watch", label: "Live LaTeX and Markdown" },
+  { id: "handoff", label: "Equation handoff" },
+  { id: "annotations", label: "Human and agent notes" },
+  { id: "control-plane", label: "Control plane and Rex" },
+  { id: "skills", label: "Teach your agent" },
+  { id: "performance", label: "GPU scroll and perf" },
+  { id: "controls", label: "Controls reference" },
+  { id: "cli", label: "CLI reference" },
+  { id: "storage", label: "Storage and security" },
+];
+
+function Code({
+  code,
+  label,
+  lang,
+}: {
+  code: string;
+  label?: string;
+  lang?: string;
+}) {
+  return <DocsCopyBlock code={code.trim()} label={label} lang={lang} />;
+}
+
+function Key({ children }: { children: ReactNode }) {
+  return <kbd>{children}</kbd>;
+}
+
+function Callout({
+  tone = "note",
+  tag,
+  children,
+}: {
+  tone?: "note" | "tip" | "warn";
+  tag: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="docs-callout" data-tone={tone}>
+      <span className="docs-callout-tag">{tag}</span>
+      <div className="docs-callout-body">{children}</div>
+    </div>
+  );
+}
+
+function Section({
+  id,
+  kicker,
+  title,
+  lead,
+  children,
+}: {
+  id: string;
+  kicker: string;
+  title: ReactNode;
+  lead?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="docs-section" id={id} aria-labelledby={`${id}-title`}>
+      <p className="docs-kicker">{kicker}</p>
+      <h2 className="docs-h2" id={`${id}-title`}>
+        {title}
+      </h2>
+      {lead ? <p className="docs-lead">{lead}</p> : null}
+      {children}
+    </section>
+  );
+}
+
+export default function DocsPage() {
+  return (
+    <main className="docs-main">
+      <script
+        type="application/ld+json"
+        // biome-ignore lint/security/noDangerouslySetInnerHtml: static verified JSON-LD schema
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(DOCS_GRAPH) }}
+      />
+
+      <div className="docs-shell">
+        <nav className="docs-topnav" aria-label="Primary">
+          <Link className="docs-topnav-back" href="/">
+            <span aria-hidden="true">←</span> Back to demo
+          </Link>
+          <div className="docs-topnav-links">
+            <Link href="/about">About &amp; FAQ</Link>
+            <a
+              href="https://github.com/crafter-station/hoja"
+              target="_blank"
+              rel="noreferrer"
+            >
+              GitHub
+            </a>
+          </div>
+        </nav>
+
+        <header className="docs-hero">
+          <nav aria-label="Breadcrumb" className="docs-crumb">
+            <Link href="/">hoja</Link>
+            <span aria-hidden="true">/</span>
+            <span>Docs</span>
+          </nav>
+          <p className="eyebrow">Documentation · v0.2.0</p>
+          <h1 className="chapter-title docs-title">
+            Every flag, key, and path <em>in one page.</em>
+          </h1>
+          <p className="docs-lead docs-hero-lead">
+            Install hoja, open a paper by arXiv ID, keep twenty of them in one
+            stack, and let the agent in the next pane read and write beside you.
+            Everything below matches the shipped v0.2.0 binary.
+          </p>
+          <div className="docs-badge-row">
+            <span className="docs-badge">MIT</span>
+            <span className="docs-badge">macOS + Linux</span>
+            <span className="docs-badge">Ghostty + Rex</span>
+            <span className="docs-badge docs-badge-accent">v0.2.0</span>
+          </div>
+        </header>
+
+        <div className="docs-layout">
+          <aside className="docs-toc" aria-label="On this page">
+            <p className="docs-toc-title">On this page</p>
+            <ul className="docs-toc-list">
+              {TOC.map((item) => (
+                <li key={item.id}>
+                  <a href={`#${item.id}`}>{item.label}</a>
+                </li>
+              ))}
+            </ul>
+          </aside>
+
+          <article className="docs-content">
+            <Section
+              id="quick-start"
+              kicker="01 · Install"
+              title={
+                <>
+                  Quick start <em>and installation.</em>
+                </>
+              }
+              lead="One script, one package manager, one checksum-verified PDF engine. Pick the channel you already trust and run the same two commands afterwards."
+            >
+              <Code
+                label="install"
+                code={`
+# Shell installer, macOS and Linux prebuilt binary
+curl -fsSL https://hoja.crafter.run/install.sh | sh
+
+# Homebrew
+brew install crafter-station/tap/hoja
+
+# Cargo, from crates.io
+cargo install hoja
+
+# Bun, or npm install -g @crafter/hoja
+bun add -g @crafter/hoja`}
+              />
+              <p className="docs-p">
+                Then initialize the PDF engine and prove your terminal can host
+                the reader:
+              </p>
+              <Code
+                label="setup"
+                code={`
+hoja setup      # downloads and SHA-256 verifies pinned libpdfium into the cache dir
+hoja doctor     # checks Kitty graphics, OSC 10/11 theme, libpdfium, tectonic, typst
+hoja 1706.03762 # open Attention Is All You Need in your terminal theme`}
+              />
+              <div className="docs-grid-2">
+                <div className="docs-card">
+                  <p className="docs-card-label">You need</p>
+                  <ul className="docs-list">
+                    <li>
+                      A terminal with the Kitty Graphics Protocol and OSC 10/11
+                      theme queries. Ghostty and Rex are the tested pair.
+                    </li>
+                    <li>
+                      macOS or Linux. macOS Terminal.app is not supported.
+                    </li>
+                    <li>
+                      Optional: <code className="docs-inline-code">typst</code>{" "}
+                      for Markdown math and{" "}
+                      <code className="docs-inline-code">tectonic</code> for
+                      TeX.
+                    </li>
+                  </ul>
+                </div>
+                <div className="docs-card">
+                  <p className="docs-card-label">What setup buys you</p>
+                  <ul className="docs-list">
+                    <li>
+                      A pinned{" "}
+                      <code className="docs-inline-code">libpdfium</code>{" "}
+                      downloaded once and verified by SHA-256.
+                    </li>
+                    <li>
+                      Pixel-exact pages rendered through{" "}
+                      <code className="docs-inline-code">pdfium-render</code>{" "}
+                      (Apache/BSD, MIT compatible), not a Markdown conversion.
+                    </li>
+                    <li>
+                      A clean{" "}
+                      <code className="docs-inline-code">hoja doctor</code>{" "}
+                      report before you open an issue.
+                    </li>
+                  </ul>
+                </div>
+              </div>
+              <Callout tone="tip" tag="Tip">
+                Run <code className="docs-inline-code">hoja setup</code> once
+                per machine. Upgrades keep the same cache;{" "}
+                <code className="docs-inline-code">hoja doctor</code> is the
+                fastest way to see which optional tool is missing.
+              </Callout>
+            </Section>
+
+            <Section
+              id="arxiv"
+              kicker="02 · Research"
+              title={
+                <>
+                  An arXiv reading desk <em>in one pane.</em>
+                </>
+              }
+              lead="Pass one ID or twenty. Each document joins the repo stack, and the stack boots without rendering every page up front."
+            >
+              <Code
+                label="twenty papers"
+                code={`
+hoja 2305.10601 1706.03762
+hoja https://arxiv.org/abs/2305.10601`}
+              />
+              <p className="docs-p">
+                Human titles are extracted from PDF metadata or page-1
+                typography, so the switcher reads <em>Tree of Thoughts</em> and{" "}
+                <em>Attention Is All You Need</em> instead of file hashes.
+                Opening 20+ PDFs boots in about 450 ms because the stack is
+                lazy.
+              </p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Key</th>
+                      <th scope="col">What it does</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>
+                        <Key>b</Key>
+                      </td>
+                      <td>
+                        Document switcher, which also opens a new document
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <Key>&apos;</Key>
+                      </td>
+                      <td>Jump back to the last document you read</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <Key>H</Key> <Key>L</Key>
+                      </td>
+                      <td>Previous and next document in the stack</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <Key>[</Key> <Key>]</Key>
+                      </td>
+                      <td>Aliases for the same stack walk</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <Key>B</Key>
+                      </td>
+                      <td>
+                        Wide rail: needs 140 columns, hides below 130 columns
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <Key>T</Key>
+                      </td>
+                      <td>Read annotations across the whole stack</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <Key>x</Key>
+                      </td>
+                      <td>Close the current document</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <Callout tone="note" tag="Pane math">
+                A narrow agent split is around 80 columns, so <Key>B</Key> hides
+                there on purpose. Widen the reader pane past 140 columns and the
+                rail returns. <Key>f</Key> plus auto-crop keeps the page legible
+                when the rail is off.
+              </Callout>
+            </Section>
+
+            <Section
+              id="pdf"
+              kicker="03 · Inputs"
+              title={
+                <>
+                  Any PDF: books, decks, <em>scans, URLs.</em>
+                </>
+              }
+              lead="hoja is not an arXiv viewer with extra steps. The same reader opens a 500 page book, a dark conference deck, a password-protected report, and a remote PDF."
+            >
+              <Code
+                label="open anything"
+                code={`
+hoja book.pdf                        # local file
+hoja https://example.com/paper.pdf   # remote http(s) URL
+hoja secret.pdf --password 'hunter2' # encrypted PDF
+export HOJA_PDF_PASSWORD='hunter2'   # or keep it out of shell history
+hoja secret.pdf`}
+              />
+              <ul className="docs-list">
+                <li>
+                  <strong>Long books stay flat.</strong> A bounded 8 page LRU
+                  page cache plus three double-buffered GPU strips mean a 500
+                  page book keeps the same small working set as a 5 page memo.
+                </li>
+                <li>
+                  <strong>White diagrams melt into your theme.</strong> Neutral
+                  paper and ink move through a cached 64³ OKLab lightness LUT,
+                  so a white-background Seaborn plot or a hairline rules diagram
+                  blends into dark glass without turning hues inside out.
+                </li>
+                <li>
+                  <strong>Dark and chromatic pages are left alone.</strong>{" "}
+                  Full-bleed covers and colored slide decks are detected and
+                  kept uncropped and unrecolored.
+                </li>
+                <li>
+                  <strong>Mixed page sizes keep geometry.</strong> Covers,
+                  landscape slides, and appendices render at their own
+                  dimensions; auto-crop is computed per page-size group.
+                </li>
+                <li>
+                  <strong>Remote PDFs are validated, not trusted.</strong> The
+                  download must start with{" "}
+                  <code className="docs-inline-code">%PDF-</code> and is capped
+                  at 512 MiB before it reaches the renderer.
+                </li>
+              </ul>
+              <Code
+                label="adjust the page"
+                code={`
+hoja document.pdf        # then: f fit, m crop, p theme, c single page`}
+              />
+              <Callout tone="warn" tag="Passwords">
+                <code className="docs-inline-code">--password</code> is read
+                from the flag or{" "}
+                <code className="docs-inline-code">HOJA_PDF_PASSWORD</code> and
+                used in memory only. hoja never writes it to a cache file, a
+                stack entry, or a log line.
+              </Callout>
+            </Section>
+
+            <Section
+              id="watch"
+              kicker="04 · Author"
+              title={
+                <>
+                  Live LaTeX and Markdown, <em>scroll intact.</em>
+                </>
+              }
+              lead="Write the source in one pane, read the typeset page in the other. Reloads keep your reading position instead of jumping to page one."
+            >
+              <Code
+                label="watch"
+                code={`
+hoja notes.md --watch   # typst + cmarker + mitex, about 100 ms warm
+hoja paper.tex --watch  # tectonic
+hoja document.pdf --watch`}
+              />
+              <p className="docs-p">
+                Markdown compiles with{" "}
+                <code className="docs-inline-code">$...$</code> and{" "}
+                <code className="docs-inline-code">$$...$$</code> math through
+                Typst using <code className="docs-inline-code">cmarker</code>{" "}
+                and <code className="docs-inline-code">mitex</code>. TeX
+                compiles through{" "}
+                <code className="docs-inline-code">tectonic</code>. A local PDF
+                can also be watched and reloaded live.
+              </p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Source</th>
+                      <th scope="col">Compiler</th>
+                      <th scope="col">Warm reload</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>.md with math</td>
+                      <td>typst + cmarker + mitex</td>
+                      <td>about 100 ms</td>
+                    </tr>
+                    <tr>
+                      <td>.tex</td>
+                      <td>tectonic</td>
+                      <td>incremental</td>
+                    </tr>
+                    <tr>
+                      <td>.pdf</td>
+                      <td>none, reloads the file</td>
+                      <td>immediate</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <Callout tone="tip" tag="Doctor">
+                <code className="docs-inline-code">hoja doctor</code> reports
+                whether <code className="docs-inline-code">typst</code> and{" "}
+                <code className="docs-inline-code">tectonic</code> are on your{" "}
+                <code className="docs-inline-code">PATH</code>. Missing
+                compilers only cost you the source front doors, never PDF
+                reading.
+              </Callout>
+            </Section>
+
+            <Section
+              id="handoff"
+              kicker="05 · Handoff"
+              title={
+                <>
+                  Hand an equation to <em>your coding agent.</em>
+                </>
+              }
+              lead="Raw PDF text layers mangle fractions, radicals, and nested subscripts. hoja hands off the pixels instead, plus the text that intersects them."
+            >
+              <ul className="docs-list">
+                <li>
+                  Drag a <strong>SNIP</strong> box over any equation or figure.
+                </li>
+                <li>
+                  Or press <Key>y</Key> / <Key>@</Key> to hand off the visible
+                  portion of the center page in any tool mode.
+                </li>
+              </ul>
+              <p className="docs-p">
+                Both paths render at 2x density in crisp paper ink, extract
+                intersecting text, and write a self-contained bundle. The
+                full-page render is capped at 3600 px wide.
+              </p>
+              <Code
+                label="handoff bundle"
+                lang="text"
+                code={`
+~/.cache/hoja/handoff/<timestamp>-p<N>/
+  region.png      # 2x crisp crop
+  selection.md    # text that intersects the region
+  meta.json       # page, rect, source document
+  # older bundles are pruned past 50`}
+              />
+              <p className="docs-p">
+                The absolute path of{" "}
+                <code className="docs-inline-code">region.png</code> lands on
+                your clipboard through OSC 52 plus{" "}
+                <code className="docs-inline-code">pbcopy</code> on macOS. Paste
+                it into <code className="docs-inline-code">fx</code>, Codex, or
+                Claude Code, and the agent reads the exact equation.
+              </p>
+              <Code
+                label="headless extraction"
+                code={`
+hoja document.pdf --text -p 4
+hoja document.pdf --png -p 4 -o /tmp/page4.png --width 1800`}
+              />
+            </Section>
+
+            <Section
+              id="annotations"
+              kicker="06 · Annotations"
+              title={
+                <>
+                  Your notes and the agent&apos;s notes, <em>side by side.</em>
+                </>
+              }
+              lead="One human layer that only the reader can write, plus one isolated JSON sidecar per agent. The two can never overwrite each other."
+            >
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">File</th>
+                      <th scope="col">Written by</th>
+                      <th scope="col">Renders as</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>&lt;hash&gt;.json</td>
+                      <td>the TUI only</td>
+                      <td>solid marks</td>
+                    </tr>
+                    <tr>
+                      <td>&lt;hash&gt;.&lt;agent&gt;.json</td>
+                      <td>hoja annot --by &lt;agent&gt;</td>
+                      <td>dashed underline, hollow badge</td>
+                    </tr>
+                    <tr>
+                      <td>&lt;hash&gt;.md</td>
+                      <td>drawer export</td>
+                      <td>Markdown file</td>
+                    </tr>
+                    <tr>
+                      <td>&lt;hash&gt;.lock</td>
+                      <td>flock</td>
+                      <td>write lock</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p className="docs-h3">From the reader</p>
+              <ul className="docs-list">
+                <li>
+                  <Key>Tab</Key> cycles SNIP, HL, and NOTE. <Key>s</Key>,{" "}
+                  <Key>h</Key>, and <Key>a</Key> select them directly.
+                </li>
+                <li>
+                  <Key>1</Key> to <Key>4</Key> pick amber, mint, sky, or rose.
+                </li>
+                <li>
+                  HL selects text line by line and falls back to a box on scans.
+                  NOTE opens a note prompt; a click drops a point note.
+                </li>
+                <li>
+                  Click any mark to inspect it: <Key>e</Key> edit, <Key>d</Key>{" "}
+                  delete, <Key>1</Key>-<Key>4</Key> recolor, <Key>y</Key> copy.
+                </li>
+                <li>
+                  <Key>t</Key> or <Key>A</Key> opens the drawer. <Key>y</Key>{" "}
+                  exports Markdown beside the layer JSON; up to 32 KiB is copied
+                  straight to the clipboard, larger exports copy the file path.
+                </li>
+                <li>
+                  <Key>v</Key> toggles the agent layer. <Key>T</Key> shows
+                  annotations across the whole stack. <Key>k</Key> in the drawer
+                  promotes an agent mark into your notes.
+                </li>
+              </ul>
+              <p className="docs-h3">From the agent pane</p>
+              <Code
+                label="agent annotations"
+                code={`
+hoja annot ls paper.pdf --by human
+hoja annot add paper.pdf --by fx -p 3 --match "scaled dot-product attention" --color mint
+hoja annot add paper.pdf --by fx -p 5 --rect 0.12,0.30,0.68,0.42 --color sky --note "core equation"
+hoja annot note paper.pdf 7 "revisit the ablation" --by fx
+hoja annot rm paper.pdf 6 7 --by fx
+hoja annot clear paper.pdf --by fx     # drop that agent layer only
+hoja annot clear paper.pdf --by agent  # safe reset for every agent layer`}
+              />
+              <Code
+                label="atomic batch"
+                code={`
+hoja annot apply paper.pdf - --by fx --batch study-1 <<'JSON'
+[
+  {"op": "add", "page": 1, "match": "scholarly works", "color": "rose", "style": "underline"},
+  {"op": "note", "page": 1, "match": "Google Brain", "occurrence": 1, "note": "industry lab", "color": "mint"},
+  {"op": "add", "page": 5, "rect": [0.12, 0.30, 0.68, 0.42], "color": "sky", "note": "core equation"}
+]
+JSON`}
+              />
+              <p className="docs-p">
+                A batch is all or nothing: the first failing item aborts the run
+                with its 0-based index and writes nothing. Add{" "}
+                <code className="docs-inline-code">--dry-run</code> to resolve
+                every mark without touching disk.
+              </p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Exit</th>
+                      <th scope="col">Meaning</th>
+                      <th scope="col">Fix</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>3</td>
+                      <td>no_match or no_live_reader</td>
+                      <td>
+                        read the printed candidates and tighten the phrase
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>4</td>
+                      <td>ambiguous</td>
+                      <td>retry with --occurrence K, or mark all with --all</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <Callout tone="warn" tag="Human layer">
+                The CLI rejects{" "}
+                <code className="docs-inline-code">--by human</code>. Only the
+                TUI writes the human layer, and{" "}
+                <code className="docs-inline-code">rm</code> or{" "}
+                <code className="docs-inline-code">note</code> touch only the
+                caller&apos;s own layer, so an agent cannot edit or delete your
+                work.
+              </Callout>
+            </Section>
+
+            <Section
+              id="control-plane"
+              kicker="07 · Control"
+              title={
+                <>
+                  One reader, many documents, <em>no stolen focus.</em>
+                </>
+              }
+              lead="Every repo gets a stack. Any pane can push a document into the running reader, switch it, or read the visible page without moving it."
+            >
+              <Code
+                label="rex plugin"
+                code={`
+hoja rex install    # writes lua/hoja/init.lua and registers it in ~/.config/rex/init.lua
+hoja rex uninstall`}
+              />
+              <p className="docs-p">
+                Press <Key>Cmd</Key> + <Key>Shift</Key> + <Key>P</Key> and type{" "}
+                <em>Hoja</em>: Open PDF / Paper / File, Open Side-by-Side (New
+                Split), Watch File (Live LaTeX / Markdown), Open arXiv Paper or
+                PDF URL, Switch Document, and Doctor. Readers launched from Rex
+                export <code className="docs-inline-code">HOJA_ANCHOR</code>{" "}
+                with the spawning pane id, so{" "}
+                <code className="docs-inline-code">hoja ctl open</code> finds
+                that reader instead of spawning a duplicate split.
+              </p>
+              <Code
+                label="control plane"
+                code={`
+hoja ctl ls                          # live readers, pid, stack, active title
+hoja ctl status                      # stack, anchor block, doc count
+hoja ctl open ./related-paper.pdf    # add in the background, no focus stolen
+hoja ctl open 1706.03762 --focus -p 3 --find "attention"
+hoja ctl switch 2                    # 1-based index or title substring
+hoja ctl goto --page 7 --y 0.25
+hoja ctl peek --text                 # read the visible page without moving it
+hoja ctl peek --png -o /tmp/visible.png
+hoja ctl close 2`}
+              />
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Resolver</th>
+                      <th scope="col">Behavior</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>--pid</td>
+                      <td>Target one reader process</td>
+                    </tr>
+                    <tr>
+                      <td>--block</td>
+                      <td>Target the pane block id exported by Rex</td>
+                    </tr>
+                    <tr>
+                      <td>default</td>
+                      <td>
+                        Current directory, then repo root, then most recently
+                        focused reader
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>--json</td>
+                      <td>Stable registry payload for scripts</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+
+            <Section
+              id="skills"
+              kicker="08 · Agents"
+              title={
+                <>
+                  Teach your coding agent <em>the whole surface.</em>
+                </>
+              }
+              lead="hoja ships its own playbooks inside the binary, so every install channel serves skills that match the installed version."
+            >
+              <Code
+                label="skills"
+                code={`
+npx skills add crafter-station/hoja
+hoja skills list
+hoja skills get core
+hoja skills get core --full
+hoja skills get annotate
+hoja skills get rex`}
+              />
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Skill</th>
+                      <th scope="col">Covers</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>core</td>
+                      <td>
+                        Headless text and PNG extraction, annotation workflows,
+                        control plane, and troubleshooting.{" "}
+                        <code className="docs-inline-code">--full</code> appends
+                        every flag, payload, and exit code.
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>annotate</td>
+                      <td>
+                        Color coded study guides written into an agent layer
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>rex</td>
+                      <td>Driving a live reader beside an agent inside Rex</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <Callout tone="note" tag="Overrides">
+                <code className="docs-inline-code">
+                  hoja skills list --json
+                </code>{" "}
+                returns{" "}
+                <code className="docs-inline-code">
+                  [&#123;&quot;name&quot;,&quot;description&quot;&#125;]
+                </code>
+                . Set <code className="docs-inline-code">HOJA_SKILLS_DIR</code>{" "}
+                to add or override{" "}
+                <code className="docs-inline-code">&lt;name&gt;/SKILL.md</code>{" "}
+                skills at runtime without rebuilding.
+              </Callout>
+            </Section>
+
+            <Section
+              id="performance"
+              kicker="09 · Perf"
+              title={
+                <>
+                  100+ FPS scroll, <em>one texture.</em>
+                </>
+              }
+              lead="No page re-rasterization while you scroll. Geometry moves instantly, rasters arrive from a bounded cache, and the active strip slides on the GPU."
+            >
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Layer</th>
+                      <th scope="col">Job</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>StripLayout</td>
+                      <td>
+                        Point geometry for the whole document, so scroll offsets
+                        and page dividers are instant
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>LRU PageCache</td>
+                      <td>
+                        Bounded 8 page raster cache shared across the stack
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>GPU strips</td>
+                      <td>
+                        Double-buffered 3x strips pre-composited off the UI
+                        thread, then slid with Kitty{" "}
+                        <code className="docs-inline-code">a=p</code> crops in
+                        about 0.05 ms per frame
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <Code
+                label="perf HUD"
+                code={`
+hoja paper.pdf --perf   # start with the HUD on
+hoja paper.pdf          # or press D inside the reader`}
+              />
+              <p className="docs-p">
+                <Key>D</Key> toggles live FPS, frame time, and the Kitty
+                transport tag. The tag tells you which path actually presented
+                the frame:
+              </p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Tag</th>
+                      <th scope="col">Transport</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>gpu</td>
+                      <td>Pre-composited strip placed with an a=p crop</td>
+                    </tr>
+                    <tr>
+                      <td>shm</td>
+                      <td>Shared memory image transfer</td>
+                    </tr>
+                    <tr>
+                      <td>tmp</td>
+                      <td>Temporary file transfer</td>
+                    </tr>
+                    <tr>
+                      <td>dir</td>
+                      <td>Direct inline transfer</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+
+            <Section
+              id="controls"
+              kicker="10 · Keys"
+              title={
+                <>
+                  Complete controls <em>reference.</em>
+                </>
+              }
+              lead="Dvorak-friendly by default, with j and k kept as aliases. Esc clears search or closes a modal and never quits."
+            >
+              <p className="docs-h3">Navigate</p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Key</th>
+                      <th scope="col">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>↑ ↓ / wheel (j k)</td>
+                      <td>Smooth continuous pixel scroll</td>
+                    </tr>
+                    <tr>
+                      <td>d / u</td>
+                      <td>Half viewport down / up</td>
+                    </tr>
+                    <tr>
+                      <td>Space / PageDown</td>
+                      <td>Next page top</td>
+                    </tr>
+                    <tr>
+                      <td>Shift+Space / PageUp / Shift+Tab</td>
+                      <td>Current page top, then previous page</td>
+                    </tr>
+                    <tr>
+                      <td>g / G (Home / End)</td>
+                      <td>First / last page</td>
+                    </tr>
+                    <tr>
+                      <td>← / →</td>
+                      <td>
+                        Horizontal pan when zoomed, else previous / next page
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>Backspace</td>
+                      <td>Jump back after a link or outline entry</td>
+                    </tr>
+                    <tr>
+                      <td>[ / ] or H / L</td>
+                      <td>Previous / next document in the stack</td>
+                    </tr>
+                    <tr>
+                      <td>b / &apos;</td>
+                      <td>
+                        Document switcher (also opens a new document) / last
+                        document
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <p className="docs-h3">View</p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Key</th>
+                      <th scope="col">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>+ or = / - / 0</td>
+                      <td>Zoom in / out / reset around the viewport center</td>
+                    </tr>
+                    <tr>
+                      <td>f</td>
+                      <td>Toggle fit-width / fit-page</td>
+                    </tr>
+                    <tr>
+                      <td>m</td>
+                      <td>Toggle auto-crop / full margins</td>
+                    </tr>
+                    <tr>
+                      <td>p or i</td>
+                      <td>Toggle OKLab theme / paper colors</td>
+                    </tr>
+                    <tr>
+                      <td>c</td>
+                      <td>Toggle continuous / single page</td>
+                    </tr>
+                    <tr>
+                      <td>x</td>
+                      <td>Close the current document</td>
+                    </tr>
+                    <tr>
+                      <td>B</td>
+                      <td>
+                        Toggle the wide rail (140 columns, hides below 130)
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>D</td>
+                      <td>Toggle the live FPS and transport HUD</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <p className="docs-h3">Find and outline</p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Key</th>
+                      <th scope="col">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>/</td>
+                      <td>
+                        Full-text search with pixel highlights on visible pages
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>n / N</td>
+                      <td>Next / previous match</td>
+                    </tr>
+                    <tr>
+                      <td>o</td>
+                      <td>Outline modal with live filter</td>
+                    </tr>
+                    <tr>
+                      <td>Esc</td>
+                      <td>Clear search or close the modal. Never quits</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <p className="docs-h3">Tools and annotations</p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Key</th>
+                      <th scope="col">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Tab</td>
+                      <td>Cycle tool mode SNIP / HL / NOTE</td>
+                    </tr>
+                    <tr>
+                      <td>s / h / a</td>
+                      <td>Select Snip / Highlight / Note</td>
+                    </tr>
+                    <tr>
+                      <td>1 2 3 4</td>
+                      <td>Color amber / mint / sky / rose</td>
+                    </tr>
+                    <tr>
+                      <td>drag</td>
+                      <td>
+                        SNIP hands off a 2x PNG, HL selects lines, NOTE opens a
+                        prompt
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>click</td>
+                      <td>
+                        Inspect a mark, follow a link, or drop a point note in
+                        NOTE mode
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>y / @</td>
+                      <td>Hand off the visible viewport in any tool mode</td>
+                    </tr>
+                    <tr>
+                      <td>t or A</td>
+                      <td>Annotations drawer and Markdown export</td>
+                    </tr>
+                    <tr>
+                      <td>v / T</td>
+                      <td>
+                        Toggle agent layer / show annotations across the stack
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>?</td>
+                      <td>Help overlay</td>
+                    </tr>
+                    <tr>
+                      <td>q / Ctrl+C</td>
+                      <td>
+                        Quit and save position, view mode, zoom, fit, crop, and
+                        ink
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <p className="docs-h3">Annotations drawer</p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Key</th>
+                      <th scope="col">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>↑ ↓ / j k, g / G</td>
+                      <td>Move, first / last</td>
+                    </tr>
+                    <tr>
+                      <td>Enter</td>
+                      <td>Jump to the annotation</td>
+                    </tr>
+                    <tr>
+                      <td>e</td>
+                      <td>Edit the note</td>
+                    </tr>
+                    <tr>
+                      <td>dd</td>
+                      <td>Delete the mark (u undoes)</td>
+                    </tr>
+                    <tr>
+                      <td>k</td>
+                      <td>
+                        Keep an agent mark by promoting it into your notes
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>a</td>
+                      <td>Filter by author</td>
+                    </tr>
+                    <tr>
+                      <td>y</td>
+                      <td>Export Markdown</td>
+                    </tr>
+                    <tr>
+                      <td>/</td>
+                      <td>Filter the list</td>
+                    </tr>
+                    <tr>
+                      <td>Esc / t / q</td>
+                      <td>Close the drawer</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+
+            <Section
+              id="cli"
+              kicker="11 · CLI"
+              title={
+                <>
+                  Flag surface <em>and exit codes.</em>
+                </>
+              }
+              lead="Everything below is available without the TUI, which is what makes hoja usable from an agent, a script, or a cron job."
+            >
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Flag</th>
+                      <th scope="col">Meaning</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>[SOURCE]...</td>
+                      <td>
+                        PDF path, http(s) PDF URL, arXiv ID or URL, .tex file,
+                        or .md file
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>--paper</td>
+                      <td>
+                        Start in original paper colors instead of the theme
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>-w, --watch</td>
+                      <td>Watch a local .tex, .md, or .pdf and reload live</td>
+                    </tr>
+                    <tr>
+                      <td>--password &lt;PASS&gt;</td>
+                      <td>
+                        Encrypted PDF password, falls back to HOJA_PDF_PASSWORD
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>--text</td>
+                      <td>
+                        Print extracted text instead of opening the reader
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>-p, --page &lt;PAGE&gt;</td>
+                      <td>1-based page for --text or --png</td>
+                    </tr>
+                    <tr>
+                      <td>--png</td>
+                      <td>
+                        Render one page to PNG instead of opening the reader
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>-o, --output &lt;PATH&gt;</td>
+                      <td>Output path, required by --png</td>
+                    </tr>
+                    <tr>
+                      <td>--width &lt;PX&gt;</td>
+                      <td>Target pixel width for --png, default 1600</td>
+                    </tr>
+                    <tr>
+                      <td>--perf</td>
+                      <td>Start with the live FPS and transport HUD enabled</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p className="docs-p">
+                <code className="docs-inline-code">--text</code> without{" "}
+                <code className="docs-inline-code">--page</code> prints every
+                page as <code className="docs-inline-code">--- page 1 ---</code>{" "}
+                followed by that page text. With no source, hoja exits 1 and
+                prints usage.
+              </p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Exit</th>
+                      <th scope="col">Meaning</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>0</td>
+                      <td>Success</td>
+                    </tr>
+                    <tr>
+                      <td>1</td>
+                      <td>
+                        Runtime error: bad color or style, missing pdfium,
+                        unreadable file, reader rejected the request, no source
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>2</td>
+                      <td>
+                        Clap usage error: unknown flag, missing required flag
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>3</td>
+                      <td>no_match or no_live_reader</td>
+                    </tr>
+                    <tr>
+                      <td>4</td>
+                      <td>ambiguous, retry with --occurrence K</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p className="docs-h3">hoja annot</p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Subcommand</th>
+                      <th scope="col">Key flags</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>ls</td>
+                      <td>
+                        --by human / agent / &lt;slug&gt;, -p, --stack, --json,
+                        --md
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>add</td>
+                      <td>
+                        --by, --match / --from+--to / --rect, -p, --color,
+                        --style, --note, --batch, --occurrence, --all, --dry-run
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>apply</td>
+                      <td>FILE or -, --by, --batch, --dry-run, --json</td>
+                    </tr>
+                    <tr>
+                      <td>rm</td>
+                      <td>ID..., --by</td>
+                    </tr>
+                    <tr>
+                      <td>note</td>
+                      <td>ID TEXT..., --by</td>
+                    </tr>
+                    <tr>
+                      <td>clear</td>
+                      <td>--by &lt;slug&gt; or --by agent, --batch</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <Callout tone="note" tag="Targets">
+                annot commands accept an explicit target, or{" "}
+                <code className="docs-inline-code">--active</code> for the live
+                reader in this directory, which is also the default when no
+                target is given.{" "}
+                <code className="docs-inline-code">annot ls --stack</code> reads
+                every document in the repo stack.
+              </Callout>
+              <p className="docs-h3">hoja ctl</p>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Subcommand</th>
+                      <th scope="col">Key flags</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>ls</td>
+                      <td>--json</td>
+                    </tr>
+                    <tr>
+                      <td>status</td>
+                      <td>--pid, --block, --json</td>
+                    </tr>
+                    <tr>
+                      <td>open</td>
+                      <td>TARGET, --focus, -p, --find, --by</td>
+                    </tr>
+                    <tr>
+                      <td>switch</td>
+                      <td>QUERY (1-based index or title substring)</td>
+                    </tr>
+                    <tr>
+                      <td>close</td>
+                      <td>[QUERY], defaults to the active document</td>
+                    </tr>
+                    <tr>
+                      <td>goto</td>
+                      <td>--page, --y, --doc</td>
+                    </tr>
+                    <tr>
+                      <td>peek</td>
+                      <td>--text or --png -o &lt;PATH&gt;</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+
+            <Section
+              id="storage"
+              kicker="12 · Trust"
+              title={
+                <>
+                  Storage, privacy, <em>and file security.</em>
+                </>
+              }
+              lead="Everything hoja remembers lives in your own user directories with restrictive permissions. There is no account, no upload, and no telemetry."
+            >
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Data</th>
+                      <th scope="col">macOS</th>
+                      <th scope="col">Linux</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Annotations</td>
+                      <td>~/Library/Application Support/hoja/annotations/</td>
+                      <td>~/.local/share/hoja/annotations/</td>
+                    </tr>
+                    <tr>
+                      <td>Cache</td>
+                      <td>~/Library/Caches/hoja</td>
+                      <td>~/.cache/hoja</td>
+                    </tr>
+                    <tr>
+                      <td>Handoff bundles</td>
+                      <td>~/Library/Caches/hoja/handoff</td>
+                      <td>~/.cache/hoja/handoff</td>
+                    </tr>
+                    <tr>
+                      <td>Stacks and sockets</td>
+                      <td>~/Library/Caches/hoja/stacks, run</td>
+                      <td>~/.cache/hoja/stacks, run</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <ul className="docs-list">
+                <li>
+                  <strong>Private by default.</strong> Annotation JSON, exports,
+                  cache files, and handoff bundles are written{" "}
+                  <code className="docs-inline-code">0600</code>. Run, stack,
+                  and handoff directories are{" "}
+                  <code className="docs-inline-code">0700</code>.
+                </li>
+                <li>
+                  <strong>Multi-process safe.</strong> Annotation writes take an
+                  exclusive <code className="docs-inline-code">flock</code> on{" "}
+                  <code className="docs-inline-code">&lt;hash&gt;.lock</code>{" "}
+                  and rename into place, so a reader, an agent, and a batch job
+                  cannot interleave a partial write.
+                </li>
+                <li>
+                  <strong>No secrets at rest.</strong> PDF passwords are used in
+                  memory and never stored. Remote source titles and error
+                  messages strip the query string, fragment, and user info, so
+                  signed URL tokens do not land in stacks or logs.
+                </li>
+                <li>
+                  <strong>Safe URI allowlist.</strong> PDF links open{" "}
+                  <code className="docs-inline-code">http</code> and{" "}
+                  <code className="docs-inline-code">https</code>,{" "}
+                  <code className="docs-inline-code">mailto</code> is copied,
+                  and <code className="docs-inline-code">file</code>,{" "}
+                  <code className="docs-inline-code">javascript</code>,{" "}
+                  <code className="docs-inline-code">data</code>, and PDF{" "}
+                  <code className="docs-inline-code">Launch</code> actions are
+                  blocked before anything executes.
+                </li>
+                <li>
+                  <strong>Read-only toward your files.</strong> hoja never
+                  rewrites the PDFs you open. Highlights, notes, and exports are
+                  separate files in the annotation directory.
+                </li>
+              </ul>
+              <Callout tone="tip" tag="Offline">
+                Local reading never touches the network. Only a remote URL, an
+                arXiv ID, or{" "}
+                <code className="docs-inline-code">hoja setup</code> makes a
+                request.
+              </Callout>
+            </Section>
+          </article>
+        </div>
+
+        <footer className="docs-footer">
+          <div className="docs-footer-links">
+            <Link href="/">Interactive demo</Link>
+            <Link href="/about">About &amp; FAQ</Link>
+            <a
+              href="https://github.com/crafter-station/hoja"
+              target="_blank"
+              rel="noreferrer"
+            >
+              GitHub
+            </a>
+            <a href="/llms.txt">llms.txt</a>
+            <a href="/llms-full.txt">llms-full.txt</a>
+          </div>
+          <span>hoja v0.2.0 · MIT · Built at Crafter Station</span>
+        </footer>
+      </div>
+    </main>
+  );
+}

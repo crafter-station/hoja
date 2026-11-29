@@ -10,6 +10,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       priority: 1,
     },
     {
+      url: "https://hoja.crafter.run/docs",
+      lastModified: updated,
+      changeFrequency: "weekly",
+      priority: 0.9,
+    },
+    {
       url: "https://hoja.crafter.run/about",
       lastModified: updated,
       changeFrequency: "monthly",
