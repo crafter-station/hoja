@@ -69,7 +69,7 @@ const ENTITY_GRAPH = {
       url: SITE_URL,
       applicationCategory: "DeveloperApplication",
       operatingSystem: "macOS, Linux",
-      softwareVersion: "0.1.0",
+      softwareVersion: "0.2.0",
       isAccessibleForFree: true,
       license: "https://opensource.org/licenses/MIT",
       codeRepository: "https://github.com/crafter-station/hoja",

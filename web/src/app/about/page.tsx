@@ -13,7 +13,19 @@ const FAQS = [
   },
   {
     q: "Does hoja support highlights, notes, and continuous scrolling?",
-    a: "Yes. hoja scrolls continuously by default with visible page dividers, and c toggles single-page mode. Tab cycles the SNIP, HL, and NOTE tool modes, s, h, and a select them directly, and 1 to 4 pick highlight colors. Highlights and notes persist as local JSON. t or A opens the annotations drawer, where y exports Markdown to a file beside the JSON: exports up to 32 KiB are copied to the clipboard directly, and larger exports copy the exported file path.",
+    a: "Yes. hoja scrolls continuously by default with visible page dividers, and c toggles single-page mode. Tab cycles the SNIP, HL, and NOTE tool modes, s, h, and a select them directly, and 1 to 4 pick highlight colors. Highlights and notes persist as local JSON, one file per document and per layer. t or A opens the annotations drawer, where y exports Markdown to a file beside the layer JSON: exports up to 32 KiB are copied to the clipboard directly, and larger exports copy the exported file path. Esc clears a search or closes a modal and never quits; q and Ctrl+C quit.",
+  },
+  {
+    q: "How do agent annotations coexist with my own highlights?",
+    a: "Each document has one human layer, written only by the reader, plus one JSON sidecar per agent layer: <hash>.json for your marks and <hash>.<agent>.json for each agent. An agent adds marks with hoja annot add --by <agent>, reads yours with hoja annot ls --by human, and clears only its own work with hoja annot clear --by <agent>. Human marks render solid while agent marks render with dashed underlines and hollow badges, so the two never look the same. v toggles agent layer visibility, T shows annotations across the whole stack, and in the drawer a filters by author while k promotes an agent mark into your notes. Phrase matching is reviewed by exit code: 3 means no match, 4 means the phrase repeats and the agent retries with --occurrence.",
+  },
+  {
+    q: "Can hoja keep several papers open and be driven from another pane?",
+    a: "Yes. Every repo gets a document stack: b opens the switcher, the apostrophe key jumps to the last document, [ and ] walk the stack, x closes the current document, B toggles the wide rail at 140 columns, and T reads annotations across the whole stack. Any pane can drive the running reader with hoja ctl, for example hoja ctl open ./related-paper.pdf to push a paper in the background, hoja ctl switch 2, hoja ctl goto --page 7, or hoja ctl peek --text to read the visible page without moving it. Rex splits export HOJA_ANCHOR so the reader and the agent pane find each other.",
+  },
+  {
+    q: "How does an AI agent learn to use hoja?",
+    a: "hoja embeds its own agent playbooks in the binary, so they always match the installed version. hoja skills get core covers headless text and PNG extraction, annotation workflows, and troubleshooting, hoja skills get core --full adds every flag and JSON schema, hoja skills get annotate is the color coded study guide playbook, and hoja skills get rex covers driving a live reader beside an agent in Rex. hoja skills list shows everything available on the installed build.",
   },
   {
     q: "How does OKLab recoloring differ from dark-mode PDF inversion?",

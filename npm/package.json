@@ -1,6 +1,6 @@
 {
   "name": "@crafter/hoja",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Theme-aware terminal PDF, paper, and LaTeX reader for Ghostty and Rex",
   "license": "MIT",
   "type": "module",

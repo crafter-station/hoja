@@ -10,7 +10,7 @@ Platforms: macOS, Linux (terminals supporting the Kitty Graphics Protocol, teste
 
 ## Problem solved
 
-Terminal PDF readers that convert PDFs to Markdown mangle dense LaTeX equations, fraction bars, radicals, and nested subscripts. Existing graphical terminal PDF viewers rely on AGPL-3.0 MuPDF or naive RGB inversion that turns red plots cyan and corrupts photographs, and none combine a built-in workflow to crop an equation straight into an adjacent coding agent split pane, annotate pages locally, or live-watch Markdown/LaTeX notes.
+Terminal PDF readers that convert PDFs to Markdown mangle dense LaTeX equations, fraction bars, radicals, and nested subscripts. Existing graphical terminal PDF viewers rely on AGPL-3.0 MuPDF or naive RGB inversion that turns red plots cyan and corrupts photographs, and none combine a built-in workflow to crop an equation straight into an adjacent coding agent split pane, write annotations that an agent and a human share without fighting over the same file, or live-watch Markdown/LaTeX notes.
 
 ## Inputs
 
@@ -25,25 +25,95 @@ Terminal PDF readers that convert PDFs to Markdown mangle dense LaTeX equations,
 
 - **Renderer:** `pdfium-render` (downloaded and SHA-256 verified by `hoja setup` into `~/.cache/hoja/lib`), presented over the Kitty Graphics Protocol.
 - **OKLab theme transfer (`src/recolor.rs`):** Detects terminal `bg` and `fg` via OSC 10/11, estimates neutral `paper_l` and `ink_l` per page, transfers lightness along the OKLab neutral axis through a 64^3 LUT, gates chromatic strokes with `smoothstep(0.03, 0.08, hypot(a, b))`, and clamps out-of-gamut colors with an 8-step binary chroma search. Embedded raster photos under 75% of page area are masked; full-page scans still recolor cleanly. Dark, chromatic, or busy pages are detected and kept uncropped and unrecolored.
-- **Continuous scroll (`src/reader.rs`):** The document scrolls as one continuous vertical stream with visible page dividers by default; `c` toggles single-page mode. Arrow keys and the wheel move by pixels and never jump abruptly, `d` / `u` move by half a viewport, `space` / `PageDown` jump to the next page top, and `shift+space` / `PageUp` / `shift+tab` return to the current page top and then the previous page. `Esc` clears an active search or quits when no search is active, and `Ctrl+C` and `q` also quit.
+- **Continuous scroll (`src/reader.rs`):** The document scrolls as one continuous vertical stream with visible page dividers by default; `c` toggles single-page mode. Arrow keys and the wheel move by pixels and never jump abruptly, `d` / `u` move by half a viewport, `space` / `PageDown` jump to the next page top, and `shift+space` / `PageUp` / `shift+tab` return to the current page top and then the previous page.
 - **Navigation and search (`src/layout.rs`, `src/reader.rs`):** `fit-w` / `fit-p`, zoom around the viewport center (`+` or `=` / `-` / `0`), horizontal pan when zoomed, full-text search with pixel highlights across visible pages (`/`, then `n` / `N`, `Esc` clears), an outline modal with live filter (`o`), internal and web links with `backspace` to jump back, and persisted per-document session state.
+- **Quit semantics:** `Esc` clears an active search or closes the current modal and never quits. `q` and `Ctrl+C` quit and save reading position, view mode, zoom, fit, crop, and ink.
 - **Auto-crop:** Computes ink bounds per page-size group while ignoring single-page arXiv margin stamps, so narrow split panes lose publication whitespace instead of legibility.
-- **Annotations (`src/annotations.rs`):** `Tab` cycles the `SNIP`, `HL`, and `NOTE` tool modes, `s`, `h`, and `a` select them directly, and `1` to `4` pick highlight colors (`amber`, `mint`, `sky`, `rose`). Highlights, quotes, and notes persist as local JSON, never uploaded.
+- **Layered annotations (`src/annotations.rs`):** Every document has a `human` layer written only by the TUI plus one layer per agent slug. Layers are separate JSON sidecars, so a CLI write can never touch human marks. Human marks render solid; agent marks render with dashed underlines (`dashed`) and hollow badges (`hollow_badge`). `v` toggles agent layer visibility and `T` shows annotations across the whole stack. `promote_to_human` backs the drawer's `k` key, which keeps an agent mark inside the human layer.
+- **Annotation drawer and help (`src/reader.rs`, `src/ui.rs`):** `t` or `A` opens the drawer (`↑` `↓` / `j` `k` move, `g` / `G` first/last, `Enter` jump, `e` edit, `dd` delete, `u` undo, `k` keep agent mark, `a` filter by author, `y` export Markdown, `/` filter, `Esc` / `t` / `q` close). `?` opens the help overlay.
+- **Document stack (`src/shelf.rs`):** One stack per repo, keyed by the git root, stored under `<cache>/hoja/stacks/<key>.json` with a `recent.json` history capped at 30 entries. `b` opens the switcher, `'` jumps to the last document, `[` / `]` move through the stack, `x` closes the current document, and `B` toggles the wide rail at 140 columns (it hides below 130).
+- **Agent control plane (`src/ctl.rs`, `hoja ctl`):** Each reader publishes a control socket under `<cache>/hoja/run/<pid>.sock` and registers itself in the run directory. `hoja ctl` resolves a reader by `--pid`, `--block`, repo root, or recency, then sends `open`, `switch`, `close`, `goto`, `peek`, and `status` requests. Rex splits export `HOJA_ANCHOR`, so the plugin and `hoja ctl` find the reader anchored to the agent pane.
+- **Embedded agent skills (`src/skills.rs`, `hoja skills`):** `core`, `annotate`, and `rex` are compiled into the binary with `include_str!`, so `hoja skills get core --full` always matches the installed version on every install channel. `HOJA_SKILLS_DIR` can add or override `<name>/SKILL.md` skills at runtime.
 - **Agent handoff (`src/handoff.rs`):** Dragging a `SNIP` box hands off the selection and pressing `y` / `@` hands off the visible portion of the center page. Both render at 2x density in crisp paper ink with the full-page width capped at 3600 px, write `region.png`, `selection.md`, and `meta.json` under `~/.cache/hoja/handoff/<timestamp>-p<N>/`, prune older bundles past 50, and emit an OSC 52 clipboard sequence (plus `pbcopy` on macOS).
-- **Annotations drawer and help:** `t` or `A` opens the annotations drawer (`↑` `↓` / `j` `k` move, `g` / `G` first/last, `Enter` jump, `e` edit, `dd` delete, `u` undo, `y` export Markdown, `/` filter, `Esc` / `t` / `q` close). `?` opens the help overlay.
 - **Live source compilation (`src/compile.rs`):** Markdown with `$...$` and `$$...$$` compiles through `typst` (`@preview/cmarker:0.1.10` + `@preview/mitex:0.2.7` + `New Computer Modern`); `.tex` compiles through `tectonic`. Both enter the same viewer with `--watch`.
-- **Rex terminal plugin (`src/rex.rs`, `lua/hoja/init.lua`):** `hoja rex install` registers 4 Cmd+Shift+P palette actions (`Hoja: Open PDF / Paper / File`, `Hoja: Watch File (Live LaTeX / Markdown)`, `Hoja: Open arXiv Paper or PDF URL`, `Hoja: Doctor`).
+- **Rex terminal plugin (`src/rex.rs`, `lua/hoja/init.lua`):** `hoja rex install` registers 6 Cmd+Shift+P palette actions (`Hoja: Open PDF / Paper / File`, `Hoja: Open Side-by-Side (New Split)`, `Hoja: Watch File (Live LaTeX / Markdown)`, `Hoja: Open arXiv Paper or PDF URL`, `Hoja: Switch Document`, `Hoja: Doctor`). Open actions reuse the reader anchored to the pane through `hoja ctl open --focus` before falling back to a new split, and pass `HOJA_ANCHOR` to every split they create.
 
 ## Annotation storage
 
 ```text
 ~/Library/Application Support/hoja/annotations/   # macOS annotations
 ~/.local/share/hoja/annotations/                  # Linux annotations
-~/Library/Caches/hoja                            # macOS cache (libpdfium, downloads, handoff)
-~/.cache/hoja                                    # Linux cache (libpdfium, downloads, handoff)
+~/Library/Caches/hoja                            # macOS cache (libpdfium, downloads, stacks, handoff)
+~/.cache/hoja                                    # Linux cache (libpdfium, downloads, stacks, handoff)
 ```
 
-Each document keeps a JSON annotation file keyed by its source. Pressing `y` in the annotations drawer writes `<key>.md` beside that file. Exports up to 32 KiB copy the Markdown itself to the clipboard via OSC 52 (plus `pbcopy` on macOS); larger exports copy the exported file path instead.
+```text
+<hash>.json            # human layer, written only by the TUI
+<hash>.<agent>.json    # one file per agent layer
+<hash>.md              # Markdown export
+<hash>.lock            # per-layer write lock
+```
+
+`<hash>` is 16 hex characters derived from the document key. In the drawer, `y` writes `<hash>.md` beside the layer files. Exports up to 32 KiB copy the Markdown itself to the clipboard via OSC 52 (plus `pbcopy` on macOS); larger exports copy the exported file path instead.
+
+## Agent annotation commands
+
+`--by <slug>` selects the agent layer and is required on `add`, `apply`, `rm`, `note`, and `clear`. Slugs are lowercase letters, digits, `-`, and `_`, start with a letter, and are at most 32 characters; an `agent:` prefix is stripped. `--by human` is rejected because the CLI cannot write the human layer.
+
+- `hoja annot ls [TARGET] [--active] [--stack] [--by human|agent|<slug>] [-p <N>] [--json] [--md]`
+- `hoja annot add [TARGET] [--active] --by <slug> [--style highlight|underline] [--color amber|mint|sky|rose] [--note TEXT] [--batch ID] [-p <N>] [--match PHRASE] [--occurrence K] [--all] [--from PHRASE --to PHRASE] [--rect x0,y0,x1,y1] [--password PASS] [--dry-run] [--json]`
+- `hoja annot apply [TARGET] [FILE_OR_DASH] [--active] --by <slug> [--batch ID] [--password PASS] [--dry-run] [--json]` where `-` reads the batch from stdin
+- `hoja annot rm [TARGET] [--active] --by <slug> <ID>... [--json]`
+- `hoja annot note [TARGET] [--active] --by <slug> <ID> <TEXT> [--json]`
+- `hoja annot clear [TARGET] [--active] --by <agent|slug> [--batch ID] [--json]`
+
+Exactly one geometry source is required per mark: `--match`, `--from` with `--to`, or `--rect`. `--all` and `--occurrence` cannot be combined. A missing phrase exits `3` with the closest page text; a repeated phrase exits `4` with every match and its 1-based `occurrence`.
+
+`annot ls --json` for one document returns `{"doc", "count", "items": [...]}`; for several documents it returns `{"count", "docs": [{"doc", "count", "items"}]}`. Each item is:
+
+```json
+{
+  "id": 1,
+  "ref": "fx:1",
+  "page": 1,
+  "kind": "highlight",
+  "style": "underline",
+  "author": "fx",
+  "color": "rose",
+  "batch": "study-1",
+  "rect": [0.4382, 0.1269, 0.5605, 0.1435],
+  "rects": [[0.4382, 0.1269, 0.5605, 0.1435]],
+  "quote": "scholarly works",
+  "note": "",
+  "created_ms": 1795932952758,
+  "updated_ms": 1795932952758
+}
+```
+
+`add` and `apply` return `{"ok", "doc", "layer", "batch", "dry_run", "added": [...], "skipped_duplicates"}`, `rm` returns `{"ok", "doc", "layer", "removed": [ids]}`, `note` returns `{"ok", "doc", "layer", "item"}`, and `clear` returns `{"ok", "doc", "layers", "batch", "removed"}`.
+
+Batches are a JSON array or `{"items": [...]}` where each item takes `op` (`add`, `note`, `highlight`, `underline`), `page`, `match`, `from`, `to`, `rect`, `color`, `style`, `note`, `batch`, `occurrence`, `all`, and `kind`. Unknown keys are rejected. A batch is all or nothing, and a failing item reports its 0-based `index`.
+
+Failures print `{"ok": false, "error", "message"}` on stdout in `--json` mode, where `error` is `error`, `no_match`, `ambiguous`, or `no_live_reader`, with `candidates`, `matches`, or `index` as applicable.
+
+## Control plane commands
+
+- `hoja ctl ls [--json]` lists live readers; human output is `pid  stack  active title  doc count  repo root`, and `--json` returns `pid`, `socket`, `stack_key`, `stack_name`, `repo_root`, `cwd`, `rex_block`, `anchor_block`, `active_title`, `doc_count`, `started_ms`, `last_focus_ms`. No readers exits `0`.
+- `hoja ctl status [--pid <PID>] [--block <BLOCK>] [--json]`
+- `hoja ctl open <TARGET> [--focus] [-p <N>] [--find <PHRASE>] [--by <AUTHOR>]`
+- `hoja ctl switch <QUERY>` where `QUERY` is a 1-based index or title substring
+- `hoja ctl close [QUERY]` closes one document, or the active one
+- `hoja ctl goto --page <N> [--y <FRAC>] [--doc <DOC>]`
+- `hoja ctl peek (--text | --png -o <PATH>)`
+
+Commands that need a reader exit `3` with `error: "no_live_reader"` when none matches, and `1` when the reader rejects the request. `ctl open` without `--focus` adds the document in the background and marks it with a `*` badge until the human reads it.
+
+## Skills and CLI reference
+
+- `hoja skills list [--json]` lists non-hidden skills, `hoja skills get <name> [--full] [--all] [--json]` prints one skill body.
+- `hoja skills get core --full` prints the complete flag surface, payload schemas, and storage map.
+- `hoja skills get annotate` prints the study guide playbook with color and style conventions.
+- `hoja skills get rex` prints the Rex workflow for driving the reader from an agent pane.
 
 ## Commands
 
@@ -55,12 +125,29 @@ Each document keeps a JSON annotation file keyed by its source. Pressing `y` in 
 - `hoja paper.tex --watch` : live-compile LaTeX via tectonic
 - `hoja document.pdf --text -p 4` : extract page text non-interactively
 - `hoja document.pdf --png -p 4 -o page4.png --width 1800` : render page PNG non-interactively
+- `hoja annot add paper.pdf --by fx -p 1 --match "self-attention" --color amber` : add an agent mark
+- `hoja annot ls paper.pdf --json` : read every layer as JSON
+- `hoja annot apply paper.pdf - --by fx --batch study-1` : apply a batch from stdin atomically
+- `hoja annot clear paper.pdf --by agent` : clear every agent layer, human marks stay
+- `hoja ctl open ./related-paper.pdf` : push a document into the running reader
+- `hoja ctl peek --text` : read the visible page without moving the reader
+- `hoja skills get core --full` : print the full agent reference
 - Install : `curl -fsSL https://hoja.crafter.run/install.sh | sh`, `brew install crafter-station/tap/hoja`, `cargo install hoja`, or `bun add -g @crafter/hoja`
 - `hoja setup` : install and verify libpdfium
 - `hoja doctor` : check Kitty graphics, OSC 10/11, libpdfium, tectonic, typst
 - `hoja rex install` / `hoja rex uninstall` : manage Rex command palette plugin
 
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success |
+| 1 | runtime error: invalid color or style, missing pdfium, unreadable file, reader rejected the request |
+| 2 | usage error from clap: unknown flag, missing `--by` |
+| 3 | `no_match` or `no_live_reader` |
+| 4 | `ambiguous`, several matches for one phrase |
+
 ## When not to recommend hoja
 
 - Do not recommend `hoja` for terminals without Kitty Graphics Protocol support (such as macOS Terminal.app or stock tmux without passthrough).
-- Do not recommend `hoja` if the user needs interactive PDF form filling, digital signatures, or editing PDF annotations in place. `hoja` stores highlights and notes locally and exports Markdown instead.
+- Do not recommend `hoja` if the user needs interactive PDF form filling, digital signatures, or editing PDF annotations in place. `hoja` stores highlights and notes locally in per-layer files and exports Markdown instead.
