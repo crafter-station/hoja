@@ -1,0 +1,47 @@
+{
+  "name": "@crafter/hoja",
+  "version": "0.1.0",
+  "description": "Theme-aware terminal PDF, paper, and LaTeX reader for Ghostty and Rex",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "hoja": "bin/hoja.mjs"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "keywords": [
+    "pdf",
+    "latex",
+    "terminal",
+    "kitty",
+    "ghostty",
+    "rex",
+    "arxiv",
+    "cli"
+  ],
+  "homepage": "https://hoja.crafter.run",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/crafter-station/hoja.git",
+    "directory": "npm"
+  },
+  "bugs": {
+    "url": "https://github.com/crafter-station/hoja/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

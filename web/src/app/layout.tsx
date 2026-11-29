@@ -1,3 +1,10 @@
+import {
+  DESCRIPTION,
+  ENTITY_IDS,
+  OG_ALT,
+  SITE_URL,
+  TITLE,
+} from "@/lib/site-copy";
 import type { Metadata } from "next";
 import { Geist, Geist_Mono, Instrument_Serif } from "next/font/google";
 import "./globals.css";
@@ -22,41 +29,43 @@ const geistMono = Geist_Mono({
   display: "swap",
 });
 
-const SITE_URL = "https://hoja.crafter.run";
-const TITLE = "hoja: Terminal Paper & LaTeX Reader for Ghostty and Rex";
-const DESCRIPTION =
-  "Pixel-exact arXiv PDFs and live LaTeX in Ghostty and Rex. OKLab ink transfer, odd/even auto-crop, and 2x equation handoff over OSC 52. Open source (MIT).";
-
 const ENTITY_GRAPH = {
   "@context": "https://schema.org",
   "@graph": [
     {
       "@type": "Organization",
-      "@id": "https://crafter.run/#organization",
+      "@id": ENTITY_IDS.organization,
       name: "Crafter Station",
       url: "https://crafter.run",
     },
     {
       "@type": "Person",
-      "@id": "https://www.railly.dev/#person",
+      "@id": ENTITY_IDS.person,
       name: "Railly Hugo",
       url: "https://www.railly.dev",
     },
     {
       "@type": "WebSite",
-      "@id": `${SITE_URL}/#website`,
+      "@id": ENTITY_IDS.website,
       name: "hoja",
       alternateName: "hoja.crafter.run",
       url: SITE_URL,
-      publisher: { "@id": "https://crafter.run/#organization" },
+      hasPart: [
+        {
+          "@id": ENTITY_IDS.aboutPage,
+          breadcrumb: { "@id": ENTITY_IDS.aboutBreadcrumb },
+        },
+        { "@id": ENTITY_IDS.aboutFaq },
+      ],
+      publisher: { "@id": ENTITY_IDS.organization },
     },
     {
       "@type": "SoftwareApplication",
-      "@id": `${SITE_URL}/#app`,
+      "@id": ENTITY_IDS.app,
       name: "hoja",
       alternateName: "hoja.crafter.run",
       disambiguatingDescription:
-        "Open-source Rust terminal PDF, arXiv, and live Markdown/LaTeX reader for Ghostty and Rex using the Kitty Graphics Protocol and OKLab theme recoloring.",
+        "Open-source Rust terminal PDF, paper, slide deck, and live Markdown/LaTeX reader for Ghostty and Rex using the Kitty Graphics Protocol, continuous scroll, OKLab theme recoloring, and local highlights and notes.",
       url: SITE_URL,
       applicationCategory: "DeveloperApplication",
       operatingSystem: "macOS, Linux",
@@ -64,23 +73,44 @@ const ENTITY_GRAPH = {
       isAccessibleForFree: true,
       license: "https://opensource.org/licenses/MIT",
       codeRepository: "https://github.com/crafter-station/hoja",
+      keywords: [
+        "terminal PDF reader",
+        "arXiv reader in terminal",
+        "LaTeX terminal viewer",
+        "Ghostty PDF",
+        "Rex terminal PDF",
+        "OKLab theme recoloring",
+        "Kitty Graphics Protocol",
+        "PDF highlights and notes",
+        "live LaTeX preview",
+      ],
+      featureList: [
+        "Open any local or remote PDF by path, URL, or arXiv ID",
+        "Password-protected PDFs via --password or HOJA_PDF_PASSWORD",
+        "Continuous vertical scroll with visible page dividers",
+        "OKLab theme recoloring with dark-slide detection",
+        "Per-page auto-crop for narrow split panes",
+        "2x equation handoff to coding agents over OSC 52",
+        "Local highlights and notes with Markdown export",
+        "Live Typst and tectonic watch for Markdown and LaTeX",
+      ],
       offers: {
         "@type": "Offer",
         price: "0",
         priceCurrency: "USD",
       },
-      author: { "@id": "https://www.railly.dev/#person" },
-      publisher: { "@id": "https://crafter.run/#organization" },
+      author: { "@id": ENTITY_IDS.person },
+      publisher: { "@id": ENTITY_IDS.organization },
     },
     {
       "@type": "SoftwareSourceCode",
-      "@id": `${SITE_URL}/#source`,
+      "@id": ENTITY_IDS.source,
       name: "hoja",
       codeRepository: "https://github.com/crafter-station/hoja",
       programmingLanguage: "Rust",
       license: "https://opensource.org/licenses/MIT",
-      author: { "@id": "https://www.railly.dev/#person" },
-      publisher: { "@id": "https://crafter.run/#organization" },
+      author: { "@id": ENTITY_IDS.person },
+      publisher: { "@id": ENTITY_IDS.organization },
     },
   ],
 };
@@ -103,7 +133,7 @@ export const metadata: Metadata = {
         url: "/og.png",
         width: 1200,
         height: 630,
-        alt: "hoja — Papers that belong in terminal glass",
+        alt: OG_ALT,
       },
     ],
   },

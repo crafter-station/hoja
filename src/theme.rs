@@ -19,6 +19,20 @@ impl Rgb {
     pub fn hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
     }
+
+    pub fn mix(self, other: Rgb, t: f32) -> Rgb {
+        let t = t.clamp(0.0, 1.0);
+        let blend = |a: u8, b: u8| -> u8 {
+            (a as f32 + (b as f32 - a as f32) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Rgb::new(
+            blend(self.r, other.r),
+            blend(self.g, other.g),
+            blend(self.b, other.b),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,5 +195,17 @@ mod tests {
         let resp = b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b]10;rgb:0000/0000/0000\x1b\\";
         assert_eq!(parse_osc_color(resp, 11), Some(Rgb::new(255, 255, 255)));
         assert_eq!(parse_osc_color(resp, 10), Some(Rgb::new(0, 0, 0)));
+    }
+
+    #[test]
+    fn mixes_channels_and_clamps_t() {
+        let a = Rgb::new(0, 0, 0);
+        let b = Rgb::new(200, 100, 50);
+        assert_eq!(a.mix(b, 0.0), a);
+        assert_eq!(a.mix(b, 1.0), b);
+        assert_eq!(a.mix(b, 0.5), Rgb::new(100, 50, 25));
+        assert_eq!(a.mix(b, -1.0), a);
+        assert_eq!(a.mix(b, 9.0), b);
+        assert_eq!(Rgb::new(255, 255, 255).mix(a, 0.5), Rgb::new(128, 128, 128));
     }
 }
