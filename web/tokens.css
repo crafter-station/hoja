@@ -1,0 +1,164 @@
+/* ============================================================================
+ * hoja.crafter.run — Design Tokens
+ * Derived strictly from the hero object: archival cotton paper meeting
+ * terminal dark glass (#18181b) across an OKLab luminance transfer,
+ * calibrated by one Hoja sigma orange accent (#f97316).
+ * ========================================================================== */
+
+@property --bg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #0b0b0e;
+}
+
+@property --fg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #f4f4f5;
+}
+
+@property --desk-glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #1c1b20;
+}
+
+:root {
+  /* --------------------------------------------------------------------------
+   * Typography
+   * Brand wordmark (Geist Mono, decided by assets/logo-dark.svg) paired with
+   * editorial analog paper display (Instrument Serif) and clean grotesk (Geist).
+   * ------------------------------------------------------------------------ */
+  --font-display: "Instrument Serif", "New Computer Modern", Georgia, serif;
+  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-display-hero: clamp(2.85rem, 4.75vw, 4.65rem);
+  --text-display-chapter: clamp(2.15rem, 3.5vw, 3.4rem);
+  --text-display-finale: clamp(3.1rem, 5.8vw, 5.35rem);
+  --text-body: 0.9375rem;       /* 15px */
+  --text-body-sm: 0.8125rem;    /* 13px */
+  --text-code: 0.78125rem;      /* 12.5px */
+  --text-micro: 0.6875rem;      /* 11px */
+
+  --leading-display: 0.94;
+  --leading-chapter: 0.98;
+  --leading-body: 1.52;
+  --leading-code: 1.55;
+
+  --tracking-display: -0.028em;
+  --tracking-wordmark: -0.045em;
+  --tracking-body: -0.006em;
+  --tracking-micro: 0.08em;
+
+  --measure-lead: 42ch;
+  --measure-body: 62ch;
+
+  /* --------------------------------------------------------------------------
+   * Colour System (Near-monochrome + one burnt-orange sigma accent)
+   * ------------------------------------------------------------------------ */
+  --bg: #0b0b0e;
+  --fg: #f4f4f5;
+  --desk-glow: #1c1b20;
+
+  /* Chapter colour worlds */
+  --world-ch1-bg: #0b0b0e;
+  --world-ch1-glow: #1e1c22;
+  --world-ch2-bg: #0c0d10;
+  --world-ch2-glow: #191b22;
+  --world-ch3-bg: #0a0a0d;
+  --world-ch3-glow: #1f1714;
+  --world-ch4-bg: #09090b;
+  --world-ch4-glow: #1d1612;
+
+  /* Hero object surfaces (exact src/recolor.rs & logo-dark.svg endpoints) */
+  --paper-cotton: #f8f6f1;
+  --paper-ink: #111113;
+  --terminal-glass: #18181b;
+  --terminal-chrome: #121215;
+  --terminal-chrome-elevated: #1c1c20;
+  --terminal-ink: #f4f4f5;
+  --terminal-muted: #c4c4cc;
+  --terminal-subtle: #9898a3;
+  --terminal-faint: #52525b;
+
+  /* Hairlines (10-15% opacity per taste.md) */
+  --rule-subtle: rgba(244, 244, 245, 0.09);
+  --rule-strong: rgba(244, 244, 245, 0.16);
+  --rule-paper: rgba(24, 24, 27, 0.12);
+
+  /* Single brand accent (sigma glyph in assets/logo-dark.svg & logo-light.svg) */
+  --accent: #f97316;
+  --accent-deep: #ea580c;
+  --accent-soft: rgba(249, 115, 22, 0.14);
+  --accent-glow: rgba(249, 115, 22, 0.34);
+
+  /* Semantic syntax tokens (only inside terminal/code views — never decorative) */
+  --syn-cmd: #f4f4f5;
+  --syn-flag: #fb923c;
+  --syn-arg: #93c5fd;
+  --syn-str: #86efac;
+  --syn-comment: #71717a;
+  --syn-keyword: #c4b5fd;
+  --syn-math: #fde68a;
+
+  /* --------------------------------------------------------------------------
+   * Motion Tokens (One easing family everywhere — audit against stray easings)
+   * ------------------------------------------------------------------------ */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-inout: cubic-bezier(0.65, 0, 0.35, 1);
+
+  --d-hover: 0.25s;
+  --d-chapter: 0.6s;
+  --d-reveal: 0.9s;
+
+  /* --------------------------------------------------------------------------
+   * Namespaced Scrub Progress Variables (isolated from colour tokens)
+   * ------------------------------------------------------------------------ */
+  --t-wipe: 0;
+  --t-crop: 0;
+  --t-zoom: 0;
+  --t-drag: 0;
+  --t-compile: 0;
+
+  /* --------------------------------------------------------------------------
+   * Layout, Elevation & Restraint Geometry
+   * ------------------------------------------------------------------------ */
+  --gutter-x: clamp(1.25rem, 3.6vw, 3.25rem);
+  --gutter-y: clamp(1rem, 2.6vh, 2rem);
+  --radius-sheet: 3px;
+  --radius-terminal: 12px;
+  --radius-pill: 999px;
+
+  --shadow-sheet:
+    0 2px 4px rgba(0, 0, 0, 0.45),
+    0 20px 44px rgba(0, 0, 0, 0.52),
+    0 52px 104px rgba(0, 0, 0, 0.66);
+  --shadow-terminal:
+    0 1px 0 rgba(255, 255, 255, 0.06) inset,
+    0 24px 60px rgba(0, 0, 0, 0.62),
+    0 64px 128px rgba(0, 0, 0, 0.72);
+  --shadow-lifted-crop:
+    0 12px 32px rgba(0, 0, 0, 0.62),
+    0 28px 64px rgba(0, 0, 0, 0.56),
+    0 0 0 1px rgba(249, 115, 22, 0.55);
+}
+
+/* Global craft details: selection, focus ring, scrollbar */
+::selection {
+  background: var(--accent);
+  color: #09090b;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --d-hover: 0.01s;
+    --d-chapter: 0.2s;
+    --d-reveal: 0.2s;
+  }
+}
