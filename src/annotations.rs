@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,7 +12,8 @@ use crate::layout::NormRect;
 use crate::modes::HighlightColor;
 use crate::term_text;
 
-pub const STORE_VERSION: u32 = 1;
+pub const STORE_VERSION: u32 = 2;
+pub const HUMAN_LAYER: &str = "human";
 pub const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_CLIPBOARD_MD_BYTES: usize = 32 * 1024;
 
@@ -20,12 +21,42 @@ const MAX_QUOTE_CHARS: usize = 2000;
 const MAX_NOTE_CHARS: usize = 4000;
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_RECTS_PER_ANNOT: usize = 512;
+const MAX_AGENT_CHARS: usize = 32;
+const MAX_BATCH_CHARS: usize = 64;
+const DEDUPE_TOL: f32 = 0.005;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotKind {
     Highlight,
     Note,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnnotStyle {
+    #[default]
+    Highlight,
+    Underline,
+}
+
+#[allow(dead_code)]
+impl AnnotStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Highlight => "highlight",
+            Self::Underline => "underline",
+        }
+    }
+
+    pub fn parse_strict(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "highlight" | "hl" => Ok(Self::Highlight),
+            "underline" | "ul" => Ok(Self::Underline),
+            other => bail!("invalid style '{other}'; expected highlight or underline"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,9 +72,23 @@ pub struct Annotation {
     pub note: String,
     pub created_ms: u64,
     pub updated_ms: u64,
+    #[serde(default)]
+    pub style: AnnotStyle,
+    #[serde(default = "default_author")]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
+}
+
+fn default_author() -> String {
+    HUMAN_LAYER.to_string()
 }
 
 impl Annotation {
+    pub fn is_agent(&self) -> bool {
+        self.author != HUMAN_LAYER
+    }
+
     pub fn norm_rect(&self) -> Option<NormRect> {
         NormRect::new_clamped(self.rect[0], self.rect[1], self.rect[2], self.rect[3])
     }
@@ -114,8 +159,111 @@ pub fn doc_hash(doc_key: &str) -> String {
     hex[..16].to_string()
 }
 
+#[allow(dead_code)]
 pub fn store_path(dir: &Path, doc_key: &str) -> PathBuf {
     dir.join(format!("{}.json", doc_hash(doc_key)))
+}
+
+#[allow(dead_code)]
+pub fn parse_color_strict(s: &str) -> Result<HighlightColor> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "amber" => Ok(HighlightColor::Amber),
+        "mint" => Ok(HighlightColor::Mint),
+        "sky" => Ok(HighlightColor::Sky),
+        "rose" => Ok(HighlightColor::Rose),
+        other => bail!("invalid color '{other}'; expected amber, mint, sky, or rose"),
+    }
+}
+
+pub fn validate_agent_author(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let slug = trimmed.strip_prefix("agent:").unwrap_or(trimmed).trim();
+    if slug.is_empty() {
+        bail!("agent name is empty; specify an agent name such as --by fx");
+    }
+    if slug == HUMAN_LAYER {
+        bail!("CLI cannot write as 'human'; specify an agent name such as --by fx");
+    }
+    let valid = slug.len() <= MAX_AGENT_CHARS
+        && slug.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if !valid {
+        bail!(
+            "invalid agent name '{raw}'; expected up to {MAX_AGENT_CHARS} lowercase letters, digits, '-' or '_', starting with a letter"
+        );
+    }
+    Ok(slug.to_string())
+}
+
+pub fn layer_store_path(dir: &Path, doc_key: &str, layer: &str) -> Result<PathBuf> {
+    let hash = doc_hash(doc_key);
+    if layer == HUMAN_LAYER {
+        return Ok(dir.join(format!("{hash}.json")));
+    }
+    let slug = validate_agent_author(layer)?;
+    Ok(dir.join(format!("{hash}.{slug}.json")))
+}
+
+fn layer_lock_path(dir: &Path, doc_key: &str, layer: &str) -> PathBuf {
+    let hash = doc_hash(doc_key);
+    if layer == HUMAN_LAYER {
+        return dir.join(format!("{hash}.lock"));
+    }
+    dir.join(format!("{hash}.{layer}.lock"))
+}
+
+#[allow(dead_code)]
+pub fn list_agent_layers(dir: &Path, doc_key: &str) -> Vec<String> {
+    let prefix = format!("{}.", doc_hash(doc_key));
+    let mut layers = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return layers;
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some(slug) = rest.strip_suffix(".json") else {
+            continue;
+        };
+        if slug.contains('.') {
+            continue;
+        }
+        if let Ok(slug) = validate_agent_author(slug) {
+            layers.push(slug);
+        }
+    }
+    layers.sort();
+    layers.dedup();
+    layers
+}
+
+#[allow(dead_code)]
+pub fn layer_mtime_fingerprint(dir: &Path, doc_key: &str) -> Vec<(String, u64, u64)> {
+    let mut out = Vec::new();
+    for layer in std::iter::once(HUMAN_LAYER.to_string()).chain(list_agent_layers(dir, doc_key)) {
+        let Ok(path) = layer_store_path(dir, doc_key, &layer) else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        out.push((layer, mtime, meta.len()));
+    }
+    out.sort();
+    out
 }
 
 fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
@@ -134,17 +282,63 @@ pub fn clean_note(raw: &str) -> String {
     term_text::sanitize(raw, MAX_NOTE_CHARS)
 }
 
+const HEAD_BYTES: usize = 4096;
+
+fn head_version(path: &Path) -> Option<u32> {
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(HEAD_BYTES);
+    file.take(HEAD_BYTES as u64).read_to_end(&mut buf).ok()?;
+    let head = String::from_utf8_lossy(&buf);
+    let idx = head.find("\"version\"")?;
+    let rest = head[idx + "\"version\"".len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn ensure_writable_dest(dest: &Path) -> Result<()> {
+    let meta = match fs::symlink_metadata(dest) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(err).with_context(|| format!("could not inspect {}", dest.display()));
+        }
+    };
+    let file_type = meta.file_type();
+    if file_type.is_symlink() || !file_type.is_file() {
+        bail!(
+            "refusing to overwrite non-regular annotations file: {}",
+            dest.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o200 == 0 {
+            bail!("annotations file is read-only: {}", dest.display());
+        }
+    }
+    Ok(())
+}
+
 pub fn load(dir: &Path, doc_key: &str) -> (AnnotationStore, Option<String>) {
-    let path = store_path(dir, doc_key);
+    load_layer(dir, doc_key, HUMAN_LAYER)
+}
+
+pub fn load_layer(dir: &Path, doc_key: &str, layer: &str) -> (AnnotationStore, Option<String>) {
+    let path = match layer_store_path(dir, doc_key, layer) {
+        Ok(path) => path,
+        Err(err) => return (read_only_store(STORE_VERSION), Some(err.to_string())),
+    };
     if !path.exists() {
         return (empty_store(), None);
     }
-    let lock_path = dir.join(format!("{}.lock", doc_hash(doc_key)));
+    let lock_path = layer_lock_path(dir, doc_key, layer);
     let lock = FileLock::acquire(&lock_path).ok();
     if !path.exists() {
         return (empty_store(), None);
     }
-    let meta = match fs::metadata(&path) {
+    let meta = match fs::symlink_metadata(&path) {
         Ok(meta) => meta,
         Err(_) => {
             return (
@@ -153,28 +347,31 @@ pub fn load(dir: &Path, doc_key: &str) -> (AnnotationStore, Option<String>) {
             );
         }
     };
+    let file_type = meta.file_type();
+    if file_type.is_symlink() || !file_type.is_file() {
+        return (
+            read_only_store(STORE_VERSION),
+            Some("refusing to read non-regular annotations file; opened read-only".to_string()),
+        );
+    }
+    if let Some(version) = head_version(&path).filter(|version| *version > STORE_VERSION) {
+        return (
+            AnnotationStore {
+                version,
+                next_id: 1,
+                read_only: true,
+                ..Default::default()
+            },
+            Some(format!(
+                "annotations version {version} is newer than supported ({STORE_VERSION}); opened read-only"
+            )),
+        );
+    }
     if meta.len() > MAX_STORE_BYTES {
-        if lock.is_none() {
-            return (
-                read_only_store(STORE_VERSION),
-                Some(
-                    "annotations file exceeded 8 MiB and could not be locked; opened read-only"
-                        .to_string(),
-                ),
-            );
-        }
-        return match quarantine(&path) {
-            Some(_) => (
-                empty_store(),
-                Some("annotations file exceeded 8 MiB and was quarantined".to_string()),
-            ),
-            None => (
-                read_only_store(STORE_VERSION),
-                Some(
-                    "failed to quarantine oversized annotations file; opened read-only".to_string(),
-                ),
-            ),
-        };
+        return (
+            read_only_store(STORE_VERSION),
+            Some("annotations file exceeded 8 MiB; opened read-only".to_string()),
+        );
     }
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
@@ -229,12 +426,13 @@ pub fn load(dir: &Path, doc_key: &str) -> (AnnotationStore, Option<String>) {
             };
         }
     };
-    normalize_store(&mut store);
+    normalize_layer(&mut store, layer);
     store.disk_fingerprint = Some(sha256_bytes(raw.as_bytes()));
     drop(lock);
     (store, None)
 }
 
+#[allow(dead_code)]
 pub fn save(dir: &Path, doc_key: &str, s: &mut AnnotationStore) -> Result<()> {
     if s.read_only {
         bail!("annotations store is read-only (newer schema version)");
@@ -265,6 +463,189 @@ pub fn save(dir: &Path, doc_key: &str, s: &mut AnnotationStore) -> Result<()> {
     write_atomic(&dest, json.as_bytes())?;
     s.disk_fingerprint = Some(sha256_bytes(json.as_bytes()));
     Ok(())
+}
+
+fn read_locked_store(path: &Path, layer: &str) -> Result<AnnotationStore> {
+    let raw = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let file_type = meta.file_type();
+            if file_type.is_symlink() || !file_type.is_file() {
+                bail!(
+                    "refusing to read non-regular annotations file: {}",
+                    path.display()
+                );
+            }
+            let file = fs::File::open(path)
+                .with_context(|| format!("could not read {}", path.display()))?;
+            let mut bytes = Vec::new();
+            file.take(MAX_STORE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .with_context(|| format!("could not read {}", path.display()))?;
+            if bytes.len() as u64 > MAX_STORE_BYTES {
+                bail!(
+                    "annotations for layer '{layer}' exceed 8 MiB; refusing to overwrite {}",
+                    path.display()
+                );
+            }
+            String::from_utf8(bytes)
+                .with_context(|| format!("annotations for layer '{layer}' are not valid UTF-8"))?
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(empty_store()),
+        Err(err) => {
+            return Err(err).with_context(|| format!("could not read {}", path.display()));
+        }
+    };
+    let future_version = serde_json::from_str::<VersionEnvelope>(&raw)
+        .ok()
+        .map(|env| env.version)
+        .filter(|version| *version > STORE_VERSION);
+    if let Some(version) = future_version {
+        bail!(
+            "annotations version {version} for layer '{layer}' is newer than supported ({STORE_VERSION}); refusing to write"
+        );
+    }
+    let mut store = serde_json::from_str::<AnnotationStore>(&raw).with_context(|| {
+        format!(
+            "corrupt annotations file for layer '{layer}' at {}; refusing to overwrite",
+            path.display()
+        )
+    })?;
+    normalize_layer(&mut store, layer);
+    store.disk_fingerprint = Some(sha256_bytes(raw.as_bytes()));
+    Ok(store)
+}
+
+fn write_layer_store(dest: &Path, store: &AnnotationStore) -> Result<[u8; 32]> {
+    let mut payload = store.clone();
+    payload.version = STORE_VERSION;
+    payload.title = term_text::sanitize(&payload.title, MAX_TITLE_CHARS);
+    payload.read_only = false;
+    payload.disk_fingerprint = None;
+    let json = serde_json::to_string_pretty(&payload).context("could not serialize annotations")?;
+    if json.len() as u64 > MAX_STORE_BYTES {
+        bail!("annotations exceed 8 MiB limit");
+    }
+    write_atomic(dest, json.as_bytes())?;
+    Ok(sha256_bytes(json.as_bytes()))
+}
+
+#[allow(dead_code)]
+pub fn transact_layer<R>(
+    dir: &Path,
+    doc_key: &str,
+    layer: &str,
+    f: impl FnOnce(&mut AnnotationStore) -> Result<R>,
+) -> Result<(R, AnnotationStore)> {
+    let layer = if layer == HUMAN_LAYER {
+        HUMAN_LAYER.to_string()
+    } else {
+        validate_agent_author(layer)?
+    };
+    fs::create_dir_all(dir)
+        .with_context(|| format!("could not create annotations directory {}", dir.display()))?;
+    let dest = layer_store_path(dir, doc_key, &layer)?;
+    let lock = FileLock::acquire(&layer_lock_path(dir, doc_key, &layer))?;
+    ensure_writable_dest(&dest)?;
+    let mut store = read_locked_store(&dest, &layer)?;
+    let result = f(&mut store)?;
+    normalize_layer(&mut store, &layer);
+    store.disk_fingerprint = Some(write_layer_store(&dest, &store)?);
+    drop(lock);
+    Ok((result, store))
+}
+
+#[allow(dead_code)]
+pub fn clear_agent_layer(
+    dir: &Path,
+    doc_key: &str,
+    layer: &str,
+    batch: Option<&str>,
+) -> Result<usize> {
+    let slug = validate_agent_author(layer)?;
+    let dest = layer_store_path(dir, doc_key, &slug)?;
+    if !dest.exists() {
+        return Ok(0);
+    }
+    fs::create_dir_all(dir)
+        .with_context(|| format!("could not create annotations directory {}", dir.display()))?;
+    let lock = FileLock::acquire(&layer_lock_path(dir, doc_key, &slug))?;
+    ensure_writable_dest(&dest)?;
+    if !dest.exists() {
+        return Ok(0);
+    }
+    let mut store = read_locked_store(&dest, &slug)?;
+    let Some(batch) = batch else {
+        let removed = store.items.len();
+        fs::remove_file(&dest).with_context(|| format!("could not remove {}", dest.display()))?;
+        drop(lock);
+        return Ok(removed);
+    };
+    let before = store.items.len();
+    store
+        .items
+        .retain(|item| item.batch.as_deref() != Some(batch));
+    let removed = before - store.items.len();
+    normalize_layer(&mut store, &slug);
+    if store.items.is_empty() {
+        fs::remove_file(&dest).with_context(|| format!("could not remove {}", dest.display()))?;
+    } else {
+        write_layer_store(&dest, &store)?;
+    }
+    drop(lock);
+    Ok(removed)
+}
+
+#[allow(dead_code)]
+pub fn promote_to_human(
+    dir: &Path,
+    doc_key: &str,
+    agent_layer: &str,
+    agent_item_id: u64,
+    now_ms: u64,
+) -> Result<Option<u64>> {
+    let slug = validate_agent_author(agent_layer)?;
+    fs::create_dir_all(dir)
+        .with_context(|| format!("could not create annotations directory {}", dir.display()))?;
+    let human_dest = layer_store_path(dir, doc_key, HUMAN_LAYER)?;
+    let agent_dest = layer_store_path(dir, doc_key, &slug)?;
+    let _human_lock = FileLock::acquire(&layer_lock_path(dir, doc_key, HUMAN_LAYER))?;
+    let _agent_lock = FileLock::acquire(&layer_lock_path(dir, doc_key, &slug))?;
+
+    ensure_writable_dest(&human_dest)?;
+    ensure_writable_dest(&agent_dest)?;
+
+    let mut agent_store = read_locked_store(&agent_dest, &slug)?;
+    let Some(item) = agent_store.get(agent_item_id).cloned() else {
+        return Ok(None);
+    };
+
+    let mut human_store = read_locked_store(&human_dest, HUMAN_LAYER)?;
+    let new_id = human_store.import(&item, HUMAN_LAYER, now_ms);
+    normalize_layer(&mut human_store, HUMAN_LAYER);
+    write_layer_store(&human_dest, &human_store)?;
+
+    agent_store.remove(agent_item_id);
+    normalize_layer(&mut agent_store, &slug);
+    write_layer_store(&agent_dest, &agent_store)?;
+    Ok(Some(new_id))
+}
+
+#[allow(dead_code)]
+pub fn load_all_layers(
+    dir: &Path,
+    doc_key: &str,
+) -> (AnnotationStore, Vec<(String, AnnotationStore)>, Vec<String>) {
+    let (human, human_warning) = load(dir, doc_key);
+    let mut warnings: Vec<String> = human_warning.into_iter().collect();
+    let mut layers = Vec::new();
+    for layer in list_agent_layers(dir, doc_key) {
+        let (store, warning) = load_layer(dir, doc_key, &layer);
+        if let Some(warning) = warning {
+            warnings.push(format!("{layer}: {warning}"));
+        }
+        layers.push((layer, store));
+    }
+    (human, layers, warnings)
 }
 
 pub fn write_markdown_export(dir: &Path, doc_key: &str, s: &AnnotationStore) -> Result<PathBuf> {
@@ -314,6 +695,66 @@ impl AnnotationStore {
         note: &str,
         now_ms: u64,
     ) -> u64 {
+        self.add_styled(
+            page,
+            kind,
+            AnnotStyle::Highlight,
+            color,
+            rect,
+            rects,
+            quote,
+            note,
+            HUMAN_LAYER,
+            None,
+            now_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_styled(
+        &mut self,
+        page: i32,
+        kind: AnnotKind,
+        style: AnnotStyle,
+        color: HighlightColor,
+        rect: NormRect,
+        rects: Vec<NormRect>,
+        quote: &str,
+        note: &str,
+        author: &str,
+        batch: Option<&str>,
+        now_ms: u64,
+    ) -> u64 {
+        self.push_item(
+            page,
+            kind,
+            style,
+            color.name().to_string(),
+            rect,
+            rects,
+            quote,
+            note,
+            author,
+            batch,
+            now_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_item(
+        &mut self,
+        page: i32,
+        kind: AnnotKind,
+        style: AnnotStyle,
+        color: String,
+        rect: NormRect,
+        rects: Vec<NormRect>,
+        quote: &str,
+        note: &str,
+        author: &str,
+        batch: Option<&str>,
+        now_ms: u64,
+    ) -> u64 {
         let id = self
             .next_id
             .max(self.items.iter().map(|i| i.id).max().unwrap_or(0) + 1)
@@ -329,15 +770,56 @@ impl AnnotationStore {
             id,
             page,
             kind,
-            color: color.name().to_string(),
+            color,
             rect: rect_to_array(canonical),
             rects: stored_rects,
             quote: clean_quote(quote),
             note: clean_note(note),
             created_ms: now_ms,
             updated_ms: now_ms,
+            style,
+            author: author.to_string(),
+            batch: batch.map(|b| b.to_string()),
         });
         id
+    }
+
+    #[allow(dead_code)]
+    fn import(&mut self, src: &Annotation, author: &str, now_ms: u64) -> u64 {
+        self.push_item(
+            src.page,
+            src.kind,
+            src.style,
+            src.highlight_color().name().to_string(),
+            src.norm_rect().unwrap_or(ZERO_RECT),
+            sanitize_rect_arrays(&src.rects),
+            &src.quote,
+            &src.note,
+            author,
+            None,
+            now_ms,
+        )
+    }
+
+    #[allow(dead_code)]
+    pub fn contains_equivalent(&self, page: i32, style: AnnotStyle, rects: &[NormRect]) -> bool {
+        let want = sanitize_norm_rects(rects.to_vec());
+        if want.is_empty() {
+            return false;
+        }
+        self.items.iter().any(|item| {
+            if item.page != page || item.style != style {
+                return false;
+            }
+            let have = item.norm_rects();
+            have.len() == want.len()
+                && have.iter().zip(&want).all(|(a, b)| {
+                    (a.x0 - b.x0).abs() <= DEDUPE_TOL
+                        && (a.y0 - b.y0).abs() <= DEDUPE_TOL
+                        && (a.x1 - b.x1).abs() <= DEDUPE_TOL
+                        && (a.y1 - b.y1).abs() <= DEDUPE_TOL
+                })
+        })
     }
 
     pub fn update_note(&mut self, id: u64, note: &str, now_ms: u64) -> bool {
@@ -446,6 +928,16 @@ impl AnnotationStore {
                 last_page = Some(item.page);
             }
             let color = item.highlight_color().name();
+            let tag = match (item.kind, item.style) {
+                (AnnotKind::Note, _) => "NOTE",
+                (AnnotKind::Highlight, AnnotStyle::Highlight) => "HL",
+                (AnnotKind::Highlight, AnnotStyle::Underline) => "UL",
+            };
+            let by = if item.is_agent() {
+                format!(" (by {})", item.author)
+            } else {
+                String::new()
+            };
             match item.kind {
                 AnnotKind::Highlight => {
                     if item.note.is_empty() {
@@ -454,16 +946,16 @@ impl AnnotationStore {
                         } else {
                             item.quote.as_str()
                         };
-                        out.push_str(&format!("- **HL {color}** > {quote}\n"));
+                        out.push_str(&format!("- **{tag} {color}**{by} > {quote}\n"));
                     } else {
-                        out.push_str(&format!("- **HL {color}** {}\n", item.note));
+                        out.push_str(&format!("- **{tag} {color}**{by} {}\n", item.note));
                         if !item.quote.is_empty() {
                             out.push_str(&format!("  > {}\n", item.quote));
                         }
                     }
                 }
                 AnnotKind::Note => {
-                    out.push_str(&format!("- **NOTE {color}** {}\n", item.note));
+                    out.push_str(&format!("- **{tag} {color}**{by} {}\n", item.note));
                     if !item.quote.is_empty() {
                         out.push_str(&format!("  > {}\n", item.quote));
                     }
@@ -539,6 +1031,27 @@ fn normalize_store(store: &mut AnnotationStore) {
         .next_id
         .max(store.items.iter().map(|i| i.id).max().unwrap_or(0) + 1)
         .max(1);
+}
+
+fn normalize_layer(store: &mut AnnotationStore, layer: &str) {
+    normalize_store(store);
+    let agent = layer != HUMAN_LAYER;
+    let author = if agent {
+        layer.to_string()
+    } else {
+        HUMAN_LAYER.to_string()
+    };
+    for item in &mut store.items {
+        item.author = author.clone();
+        item.batch = if agent {
+            item.batch
+                .take()
+                .map(|batch| term_text::sanitize(&batch, MAX_BATCH_CHARS))
+                .filter(|batch| !batch.is_empty())
+        } else {
+            None
+        };
+    }
 }
 
 fn quarantine(path: &Path) -> Option<PathBuf> {
@@ -847,6 +1360,9 @@ mod tests {
                 note: String::new(),
                 created_ms: 1,
                 updated_ms: 1,
+                style: AnnotStyle::Highlight,
+                author: HUMAN_LAYER.to_string(),
+                batch: None,
             },
             Annotation {
                 id: 2,
@@ -859,6 +1375,9 @@ mod tests {
                 note: String::new(),
                 created_ms: 1,
                 updated_ms: 1,
+                style: AnnotStyle::Highlight,
+                author: HUMAN_LAYER.to_string(),
+                batch: None,
             },
             Annotation {
                 id: 3,
@@ -871,6 +1390,9 @@ mod tests {
                 note: "point note".into(),
                 created_ms: 1,
                 updated_ms: 1,
+                style: AnnotStyle::Highlight,
+                author: HUMAN_LAYER.to_string(),
+                batch: None,
             },
             Annotation {
                 id: 4,
@@ -883,6 +1405,9 @@ mod tests {
                 note: String::new(),
                 created_ms: 1,
                 updated_ms: 1,
+                style: AnnotStyle::Highlight,
+                author: HUMAN_LAYER.to_string(),
+                batch: None,
             },
             Annotation {
                 id: 5,
@@ -895,6 +1420,9 @@ mod tests {
                 note: String::new(),
                 created_ms: 1,
                 updated_ms: 1,
+                style: AnnotStyle::Highlight,
+                author: HUMAN_LAYER.to_string(),
+                batch: None,
             },
         ];
         normalize_store(&mut store);
@@ -1134,10 +1662,10 @@ mod tests {
         assert!(store.read_only);
         assert_eq!(store.version, 99);
         assert!(store.items.is_empty());
-        assert_eq!(
-            warning.as_deref(),
-            Some("annotations version 99 is newer than supported (1); opened read-only")
+        let expected = format!(
+            "annotations version 99 is newer than supported ({STORE_VERSION}); opened read-only"
         );
+        assert_eq!(warning.as_deref(), Some(expected.as_str()));
         assert_eq!(fs::read_to_string(&path).expect("untouched"), raw);
         let quarantined = fs::read_dir(&dir)
             .expect("read dir")
@@ -1221,6 +1749,9 @@ mod tests {
             note: "x".repeat(MAX_STORE_BYTES as usize + 1024),
             created_ms: 1,
             updated_ms: 1,
+            style: AnnotStyle::Highlight,
+            author: HUMAN_LAYER.to_string(),
+            batch: None,
         });
         let err = save(&dir, "doc-key", &mut store).expect_err("over cap must fail");
         assert!(err.to_string().contains("8 MiB"));
@@ -1456,6 +1987,9 @@ mod tests {
             note: String::new(),
             created_ms: 1,
             updated_ms: 1,
+            style: AnnotStyle::Highlight,
+            author: HUMAN_LAYER.to_string(),
+            batch: None,
         }];
         normalize_store(&mut store);
         assert_eq!(store.items.len(), 1);
@@ -1463,5 +1997,657 @@ mod tests {
         assert_eq!(item.rects.len(), 2, "{:?}", item.rects);
         assert_eq!(item.rect, [0.1, 0.2, 0.7, 0.6]);
         assert_eq!(store.items[0].norm_rects().len(), 2);
+    }
+
+    #[test]
+    fn v1_file_loads_into_v2_with_defaults() {
+        let dir = temp_dir("v1-defaults");
+        fs::create_dir_all(&dir).expect("dir");
+        let path = store_path(&dir, "doc-key");
+        let raw = r#"{"version":1,"title":"old","page_count":1,"items":[
+{"id":1,"page":0,"kind":"highlight","color":"amber","rect":[0.1,0.1,0.2,0.2],"quote":"q","note":"","created_ms":1,"updated_ms":1}
+]}"#;
+        fs::write(&path, raw).expect("write v1");
+        let (mut store, warning) = load(&dir, "doc-key");
+        assert!(warning.is_none());
+        assert_eq!(store.version, STORE_VERSION);
+        assert_eq!(store.version, 2);
+        let item = store.get(1).expect("item");
+        assert_eq!(item.style, AnnotStyle::Highlight);
+        assert_eq!(item.author, HUMAN_LAYER);
+        assert!(item.batch.is_none());
+        assert!(!item.is_agent());
+        save(&dir, "doc-key", &mut store).expect("save as v2");
+        let upgraded = fs::read_to_string(&path).expect("read upgraded");
+        assert!(upgraded.contains("\"version\": 2"), "{upgraded}");
+        let (reloaded, warning) = load(&dir, "doc-key");
+        assert!(warning.is_none());
+        assert_eq!(reloaded.items, store.items);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_rejects_v3_future_schema_read_only() {
+        let dir = temp_dir("v3-future");
+        fs::create_dir_all(&dir).expect("dir");
+        let path = store_path(&dir, "doc-key");
+        let raw = r#"{"version":3,"title":"future","page_count":1,"items":[]}"#;
+        fs::write(&path, raw).expect("write v3");
+        let (mut store, warning) = load(&dir, "doc-key");
+        assert!(store.read_only);
+        assert_eq!(store.version, 3);
+        let warning = warning.expect("warning");
+        assert!(warning.contains("newer than supported (2)"), "{warning}");
+        let err = save(&dir, "doc-key", &mut store).expect_err("save refused");
+        assert!(err.to_string().contains("read-only"), "{err}");
+        let err = transact_layer(&dir, "doc-key", HUMAN_LAYER, |s| Ok(s.items.len()))
+            .expect_err("transact refused");
+        assert!(err.to_string().contains("newer than supported"), "{err}");
+        assert_eq!(fs::read_to_string(&path).expect("untouched"), raw);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_agent_author_rejects_human_and_bad_chars() {
+        assert_eq!(validate_agent_author(" fx ").expect("trimmed"), "fx");
+        assert_eq!(
+            validate_agent_author("agent:codex").expect("prefix stripped"),
+            "codex"
+        );
+        assert_eq!(validate_agent_author("a").expect("single"), "a");
+        assert_eq!(
+            validate_agent_author("agent_1").expect("underscore digit"),
+            "agent_1"
+        );
+        let err = validate_agent_author("human").expect_err("human rejected");
+        assert!(err.to_string().contains("cannot write as 'human'"), "{err}");
+        let err = validate_agent_author("agent:human").expect_err("prefixed human");
+        assert!(err.to_string().contains("cannot write as 'human'"), "{err}");
+        assert!(validate_agent_author("").is_err());
+        assert!(validate_agent_author("   ").is_err());
+        let long = "x".repeat(MAX_AGENT_CHARS + 1);
+        for bad in [
+            "9lives",
+            "-fx",
+            "fx bot",
+            "fx.bot",
+            "fx/bot",
+            "fx;rm",
+            long.as_str(),
+        ] {
+            assert!(validate_agent_author(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn sidecar_agent_layers_isolated_from_human_store() {
+        let dir = temp_dir("sidecar");
+        let (human_id, human) = transact_layer(&dir, "doc-key", HUMAN_LAYER, |store| {
+            store.title = "Doc".to_string();
+            store.page_count = 2;
+            Ok(store.add(
+                0,
+                AnnotKind::Highlight,
+                HighlightColor::Amber,
+                rect(0.1, 0.1, 0.2, 0.2),
+                "human quote",
+                "",
+                1,
+            ))
+        })
+        .expect("human transact");
+        assert_eq!(human.items.len(), 1);
+        assert_eq!(
+            human.get(human_id).map(|i| i.author.as_str()),
+            Some(HUMAN_LAYER)
+        );
+
+        let (agent_id, agent) = transact_layer(&dir, "doc-key", "fx", |store| {
+            store.title = "Doc".to_string();
+            store.page_count = 2;
+            Ok(store.add_styled(
+                1,
+                AnnotKind::Highlight,
+                AnnotStyle::Underline,
+                HighlightColor::Sky,
+                rect(0.3, 0.3, 0.4, 0.4),
+                Vec::new(),
+                "agent quote",
+                "agent note",
+                "fx",
+                Some("b1"),
+                2,
+            ))
+        })
+        .expect("agent transact");
+        let item = agent.get(agent_id).expect("agent item");
+        assert_eq!(item.author, "fx");
+        assert!(item.is_agent());
+        assert_eq!(item.style, AnnotStyle::Underline);
+        assert_eq!(item.batch.as_deref(), Some("b1"));
+
+        let human_file = layer_store_path(&dir, "doc-key", HUMAN_LAYER).expect("human path");
+        assert_eq!(human_file, store_path(&dir, "doc-key"));
+        let agent_file = layer_store_path(&dir, "doc-key", "fx").expect("agent path");
+        assert!(agent_file.exists());
+        assert_ne!(human_file, agent_file);
+        let human_raw = fs::read_to_string(&human_file).expect("human raw");
+        assert!(!human_raw.contains("agent quote"));
+        let agent_raw = fs::read_to_string(&agent_file).expect("agent raw");
+        assert!(!agent_raw.contains("human quote"));
+
+        assert_eq!(list_agent_layers(&dir, "doc-key"), vec!["fx".to_string()]);
+        let (human_loaded, warning) = load(&dir, "doc-key");
+        assert!(warning.is_none());
+        assert_eq!(human_loaded.items.len(), 1);
+        assert_eq!(human_loaded.items[0].author, HUMAN_LAYER);
+        let (agent_loaded, warning) = load_layer(&dir, "doc-key", "fx");
+        assert!(warning.is_none());
+        assert_eq!(agent_loaded.items.len(), 1);
+        assert!(
+            agent_loaded
+                .to_markdown()
+                .contains("- **UL sky** (by fx) agent note")
+        );
+
+        let (human_all, layers, warnings) = load_all_layers(&dir, "doc-key");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(human_all.items.len(), 1);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].0, "fx");
+        assert_eq!(layers[0].1.items.len(), 1);
+
+        let fingerprint = layer_mtime_fingerprint(&dir, "doc-key");
+        let names: Vec<&str> = fingerprint.iter().map(|(n, _, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["fx", HUMAN_LAYER]);
+        assert!(
+            fingerprint
+                .iter()
+                .all(|(_, mtime, len)| *mtime > 0 && *len > 0)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transact_layer_concurrent_writes_produce_unique_ids() {
+        let dir = temp_dir("transact-concurrent");
+        fs::create_dir_all(&dir).expect("dir");
+        let mut handles = Vec::new();
+        for _worker in 0..2 {
+            let dir = dir.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..25u64 {
+                    let x = 0.05 + 0.02 * i as f32;
+                    transact_layer(&dir, "doc-key", "fx", move |store| {
+                        store.title = "Doc".to_string();
+                        store.page_count = 2;
+                        Ok(store.add_styled(
+                            0,
+                            AnnotKind::Highlight,
+                            AnnotStyle::Highlight,
+                            HighlightColor::Mint,
+                            rect(x, 0.1, x + 0.01, 0.12),
+                            Vec::new(),
+                            "quote",
+                            "",
+                            "fx",
+                            Some("batch"),
+                            100 + i,
+                        ))
+                    })
+                    .expect("transact");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker joined");
+        }
+        let (store, warning) = load_layer(&dir, "doc-key", "fx");
+        assert!(warning.is_none());
+        assert_eq!(store.items.len(), 50);
+        let mut ids: Vec<u64> = store.items.iter().map(|i| i.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 50);
+        assert!(store.items.iter().all(|i| i.author == "fx"));
+        assert!(
+            store
+                .items
+                .iter()
+                .all(|i| i.batch.as_deref() == Some("batch"))
+        );
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_agent_layer_never_touches_human_and_supports_batch_filter() {
+        let dir = temp_dir("clear-layer");
+        transact_layer(&dir, "doc-key", HUMAN_LAYER, |store| {
+            store.title = "Doc".to_string();
+            store.page_count = 1;
+            store.add(
+                0,
+                AnnotKind::Highlight,
+                HighlightColor::Amber,
+                rect(0.1, 0.1, 0.2, 0.2),
+                "human quote",
+                "",
+                1,
+            );
+            Ok(())
+        })
+        .expect("human transact");
+        for (batch, quote) in [
+            (Some("b1"), "one"),
+            (Some("b1"), "two"),
+            (Some("b2"), "three"),
+        ] {
+            transact_layer(&dir, "doc-key", "fx", |store| {
+                store.add_styled(
+                    0,
+                    AnnotKind::Highlight,
+                    AnnotStyle::Underline,
+                    HighlightColor::Mint,
+                    rect(0.3, 0.3, 0.4, 0.4),
+                    Vec::new(),
+                    quote,
+                    "",
+                    "fx",
+                    batch,
+                    2,
+                );
+                Ok(())
+            })
+            .expect("agent transact");
+        }
+        let removed = clear_agent_layer(&dir, "doc-key", "fx", Some("b1")).expect("clear batch");
+        assert_eq!(removed, 2);
+        let (agent, warning) = load_layer(&dir, "doc-key", "fx");
+        assert!(warning.is_none());
+        assert_eq!(agent.items.len(), 1);
+        assert_eq!(agent.items[0].batch.as_deref(), Some("b2"));
+        assert_eq!(agent.items[0].quote, "three");
+        let (human, warning) = load(&dir, "doc-key");
+        assert!(warning.is_none());
+        assert_eq!(human.items.len(), 1);
+        assert_eq!(human.items[0].quote, "human quote");
+        let err = clear_agent_layer(&dir, "doc-key", HUMAN_LAYER, None).expect_err("human layer");
+        assert!(err.to_string().contains("cannot write as 'human'"), "{err}");
+        assert_eq!(load(&dir, "doc-key").0.items.len(), 1);
+        let removed = clear_agent_layer(&dir, "doc-key", "fx", None).expect("clear all");
+        assert_eq!(removed, 1);
+        assert!(
+            !layer_store_path(&dir, "doc-key", "fx")
+                .expect("agent path")
+                .exists()
+        );
+        assert_eq!(
+            clear_agent_layer(&dir, "doc-key", "fx", None).expect("idempotent"),
+            0
+        );
+        assert_eq!(load(&dir, "doc-key").0.items.len(), 1);
+        assert!(list_agent_layers(&dir, "doc-key").is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn promote_to_human_moves_item_and_turns_author_human() {
+        let dir = temp_dir("promote");
+        transact_layer(&dir, "doc-key", HUMAN_LAYER, |store| {
+            store.title = "Doc".to_string();
+            store.page_count = 1;
+            Ok(())
+        })
+        .expect("human init");
+        let (agent_id, _) = transact_layer(&dir, "doc-key", "codex", |store| {
+            Ok(store.add_styled(
+                0,
+                AnnotKind::Highlight,
+                AnnotStyle::Underline,
+                HighlightColor::Rose,
+                rect(0.2, 0.2, 0.4, 0.3),
+                vec![rect(0.2, 0.2, 0.4, 0.25)],
+                "agent quote",
+                "agent note",
+                "codex",
+                Some("b7"),
+                50,
+            ))
+        })
+        .expect("agent transact");
+        let promoted = promote_to_human(&dir, "doc-key", "codex", agent_id, 999)
+            .expect("promote")
+            .expect("new human id");
+        assert!(promoted >= 1);
+
+        let (human, warning) = load(&dir, "doc-key");
+        assert!(warning.is_none());
+        assert_eq!(human.items.len(), 1);
+        let item = human.get(promoted).expect("promoted item");
+        assert_eq!(item.author, HUMAN_LAYER);
+        assert!(!item.is_agent());
+        assert!(item.batch.is_none());
+        assert_eq!(item.style, AnnotStyle::Underline);
+        assert_eq!(item.color, "rose");
+        assert_eq!(item.quote, "agent quote");
+        assert_eq!(item.note, "agent note");
+        assert_eq!(item.updated_ms, 999);
+        assert_eq!(item.norm_rects(), vec![rect(0.2, 0.2, 0.4, 0.25)]);
+        assert!(
+            human
+                .to_markdown()
+                .contains("- **UL rose** agent note\n  > agent quote")
+        );
+
+        let (agent, warning) = load_layer(&dir, "doc-key", "codex");
+        assert!(warning.is_none());
+        assert!(agent.items.is_empty());
+        assert!(
+            promote_to_human(&dir, "doc-key", "codex", agent_id, 1000)
+                .expect("second promote")
+                .is_none()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_color_and_style_strict_reject_invalid() {
+        assert_eq!(
+            parse_color_strict(" Amber ").expect("amber"),
+            HighlightColor::Amber
+        );
+        assert_eq!(
+            parse_color_strict("MINT").expect("mint"),
+            HighlightColor::Mint
+        );
+        assert_eq!(parse_color_strict("sky").expect("sky"), HighlightColor::Sky);
+        assert_eq!(
+            parse_color_strict("rose").expect("rose"),
+            HighlightColor::Rose
+        );
+        for bad in ["", "teal", "amberr", "1", "hl"] {
+            assert!(parse_color_strict(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            AnnotStyle::parse_strict("HL").expect("hl"),
+            AnnotStyle::Highlight
+        );
+        assert_eq!(
+            AnnotStyle::parse_strict(" underline ").expect("ul"),
+            AnnotStyle::Underline
+        );
+        for bad in ["", "bold", "highlight-", "both"] {
+            assert!(AnnotStyle::parse_strict(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(AnnotStyle::default(), AnnotStyle::Highlight);
+        assert_eq!(AnnotStyle::Highlight.as_str(), "highlight");
+        assert_eq!(AnnotStyle::Underline.as_str(), "underline");
+    }
+
+    #[test]
+    fn validate_agent_author_rejects_uppercase() {
+        for raw in ["FX", "Fx", "agent:Codex", "AGENT:fx", "FX-1", "Fx_2"] {
+            let err = validate_agent_author(raw).expect_err(raw);
+            assert!(
+                err.to_string().contains("invalid agent name"),
+                "{raw}: {err}"
+            );
+        }
+        assert!(validate_agent_author("HUMAN").is_err());
+        assert_eq!(
+            validate_agent_author(" fx ").expect("trimmed lowercase"),
+            "fx"
+        );
+        assert_eq!(validate_agent_author("agent:fx").expect("prefix"), "fx");
+        assert_eq!(validate_agent_author("fx_2-x").expect("slug"), "fx_2-x");
+        assert_eq!(
+            validate_agent_author("a".repeat(32).as_str()).expect("max"),
+            "a".repeat(32)
+        );
+        assert!(validate_agent_author("a".repeat(33).as_str()).is_err());
+    }
+
+    #[test]
+    fn oversized_future_version_not_quarantined_opened_read_only() {
+        let dir = temp_dir("oversized-future");
+        fs::create_dir_all(&dir).expect("dir");
+
+        let future = store_path(&dir, "future-doc");
+        let mut raw = String::from(
+            "{\"version\": 99, \"title\": \"future\", \"page_count\": 1, \"items\": [",
+        );
+        raw.push_str(&"0".repeat(MAX_STORE_BYTES as usize + 32));
+        raw.push_str("]}");
+        fs::write(&future, &raw).expect("write oversized future");
+        assert!(
+            fs::metadata(&future).expect("meta").len() > MAX_STORE_BYTES,
+            "fixture must exceed the cap"
+        );
+
+        let (store, warning) = load(&dir, "future-doc");
+        assert!(store.read_only);
+        assert_eq!(store.version, 99);
+        assert!(store.items.is_empty());
+        let warning = warning.expect("warning");
+        assert!(warning.contains("newer than supported (2)"), "{warning}");
+        assert_eq!(
+            fs::read_to_string(&future).expect("untouched"),
+            raw,
+            "future-version file must never be quarantined or rewritten"
+        );
+
+        let oversized = store_path(&dir, "oversized-doc");
+        let mut big =
+            String::from("{\"version\": 2, \"title\": \"big\", \"page_count\": 1, \"items\": [");
+        big.push_str(&"0".repeat(MAX_STORE_BYTES as usize + 32));
+        big.push_str("]}");
+        fs::write(&oversized, &big).expect("write oversized v2");
+        let (store, warning) = load(&dir, "oversized-doc");
+        assert!(store.read_only);
+        assert!(store.items.is_empty());
+        let warning = warning.expect("warning");
+        assert!(warning.contains("exceeded 8 MiB"), "{warning}");
+        assert!(warning.contains("read-only"), "{warning}");
+        assert_eq!(
+            fs::read_to_string(&oversized).expect("untouched"),
+            big,
+            "oversized file must stay in place on read"
+        );
+
+        let quarantined = fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+            .count();
+        assert_eq!(quarantined, 0, "nothing should be quarantined");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_file_refuses_transact_and_clear() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("read-only-file");
+        fs::create_dir_all(&dir).expect("dir");
+        transact_layer(&dir, "doc-key", "fx", |store| {
+            Ok(store.add_styled(
+                0,
+                AnnotKind::Highlight,
+                AnnotStyle::Underline,
+                HighlightColor::Mint,
+                rect(0.1, 0.1, 0.2, 0.2),
+                Vec::new(),
+                "agent quote",
+                "",
+                "fx",
+                Some("b1"),
+                1,
+            ))
+        })
+        .expect("seed agent layer");
+
+        let path = layer_store_path(&dir, "doc-key", "fx").expect("agent path");
+        let before = fs::read_to_string(&path).expect("raw");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("chmod");
+        let err = transact_layer(&dir, "doc-key", "fx", |store| {
+            store.items.clear();
+            Ok(())
+        })
+        .expect_err("transact must refuse read-only file");
+        assert!(err.to_string().contains("read-only"), "{err}");
+        let err = clear_agent_layer(&dir, "doc-key", "fx", None)
+            .expect_err("clear must refuse read-only file");
+        assert!(err.to_string().contains("read-only"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&path).expect("still intact"),
+            before,
+            "read-only annotations must not be replaced"
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod back");
+
+        let outside = dir.join("outside.json");
+        fs::write(
+            &outside,
+            "{\"version\":2,\"title\":\"x\",\"page_count\":1,\"items\":[]}",
+        )
+        .expect("outside file");
+        std::os::unix::fs::symlink(
+            &outside,
+            layer_store_path(&dir, "linked", "fx").expect("path"),
+        )
+        .expect("symlink");
+        let err = transact_layer(&dir, "linked", "fx", |_| Ok(()))
+            .expect_err("transact must refuse symlink");
+        assert!(err.to_string().contains("non-regular"), "{err}");
+        let err =
+            clear_agent_layer(&dir, "linked", "fx", None).expect_err("clear must refuse symlink");
+        assert!(err.to_string().contains("non-regular"), "{err}");
+        let (store, warning) = load_layer(&dir, "linked", "fx");
+        assert!(store.read_only);
+        assert!(
+            warning.expect("warning").contains("non-regular"),
+            "symlinked layer must open read-only"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside).expect("outside intact"),
+            "{\"version\":2,\"title\":\"x\",\"page_count\":1,\"items\":[]}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn promote_to_human_concurrent_safe_no_duplicate() {
+        let dir = temp_dir("promote-concurrent");
+        fs::create_dir_all(&dir).expect("dir");
+        transact_layer(&dir, "doc-key", HUMAN_LAYER, |store| {
+            store.title = "Doc".to_string();
+            store.page_count = 1;
+            Ok(())
+        })
+        .expect("human init");
+        let (agent_id, _) = transact_layer(&dir, "doc-key", "fx", |store| {
+            Ok(store.add_styled(
+                0,
+                AnnotKind::Highlight,
+                AnnotStyle::Underline,
+                HighlightColor::Mint,
+                rect(0.1, 0.1, 0.2, 0.2),
+                Vec::new(),
+                "agent quote",
+                "",
+                "fx",
+                Some("b1"),
+                7,
+            ))
+        })
+        .expect("agent init");
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let dir = dir.clone();
+            handles.push(std::thread::spawn(move || {
+                promote_to_human(&dir, "doc-key", "fx", agent_id, 100).expect("promote")
+            }));
+        }
+        let results: Vec<Option<u64>> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("join"))
+            .collect();
+        let promoted: Vec<u64> = results.iter().flatten().copied().collect();
+        assert_eq!(promoted.len(), 1, "exactly one promotion wins: {results:?}");
+
+        let (human, warning) = load(&dir, "doc-key");
+        assert!(warning.is_none());
+        assert_eq!(human.items.len(), 1);
+        let item = human.get(promoted[0]).expect("promoted item");
+        assert_eq!(item.author, HUMAN_LAYER);
+        assert_eq!(item.quote, "agent quote");
+        assert_eq!(item.style, AnnotStyle::Underline);
+        let (agent, warning) = load_layer(&dir, "doc-key", "fx");
+        assert!(warning.is_none());
+        assert!(agent.items.is_empty());
+        assert!(
+            promote_to_human(&dir, "doc-key", "fx", agent_id, 101)
+                .expect("late promote")
+                .is_none()
+        );
+        assert_eq!(load(&dir, "doc-key").0.items.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transact_rejects_oversized_store() {
+        let dir = temp_dir("transact-oversized");
+        fs::create_dir_all(&dir).expect("dir");
+        let path = layer_store_path(&dir, "doc-key", "fx").expect("path");
+        let mut raw =
+            String::from("{\"version\": 2, \"title\": \"big\", \"page_count\": 1, \"items\": [");
+        raw.push_str(&"0".repeat(MAX_STORE_BYTES as usize + 32));
+        raw.push_str("]}");
+        fs::write(&path, &raw).expect("write oversized");
+        let err = transact_layer(&dir, "doc-key", "fx", |_| Ok(())).expect_err("must refuse");
+        assert!(err.to_string().contains("exceed 8 MiB"), "{err}");
+        assert_eq!(fs::read_to_string(&path).expect("intact"), raw);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn contains_equivalent_dedupes_same_rects() {
+        let mut store = AnnotationStore::new("Doc", 1);
+        let lines = vec![rect(0.10, 0.30, 0.75, 0.32), rect(0.12, 0.36, 0.80, 0.38)];
+        let id = store.add_styled(
+            0,
+            AnnotKind::Highlight,
+            AnnotStyle::Underline,
+            HighlightColor::Mint,
+            rect(0.10, 0.30, 0.80, 0.38),
+            lines.clone(),
+            "quote",
+            "",
+            "fx",
+            Some("b1"),
+            1,
+        );
+        assert_eq!(store.get(id).expect("item").style, AnnotStyle::Underline);
+        assert!(store.contains_equivalent(0, AnnotStyle::Underline, &lines));
+        let near = vec![
+            rect(0.104, 0.301, 0.752, 0.319),
+            rect(0.121, 0.359, 0.803, 0.381),
+        ];
+        assert!(store.contains_equivalent(0, AnnotStyle::Underline, &near));
+        assert!(!store.contains_equivalent(0, AnnotStyle::Highlight, &lines));
+        assert!(!store.contains_equivalent(1, AnnotStyle::Underline, &lines));
+        assert!(!store.contains_equivalent(0, AnnotStyle::Underline, &lines[..1]));
+        assert!(!store.contains_equivalent(0, AnnotStyle::Underline, &[]));
+        let shifted = vec![rect(0.10, 0.30, 0.75, 0.33), rect(0.12, 0.36, 0.80, 0.38)];
+        assert!(!store.contains_equivalent(0, AnnotStyle::Underline, &shifted));
     }
 }

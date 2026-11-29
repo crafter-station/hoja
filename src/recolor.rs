@@ -306,10 +306,10 @@ impl RecolorLut {
     }
 }
 
-pub fn estimate_paper_and_ink(rgba: &[u8]) -> (f32, f32) {
+pub fn estimate_paper_and_ink_bins(rgba: &[u8]) -> (u8, u8) {
     let pixel_count = rgba.len() / 4;
     if pixel_count == 0 {
-        return (1.0, 0.0);
+        return (255, 0);
     }
 
     let step = (pixel_count / 8192).max(1);
@@ -344,9 +344,195 @@ pub fn estimate_paper_and_ink(rgba: &[u8]) -> (f32, f32) {
         }
     }
 
-    let paper_l = rgb_to_oklab(Rgb::new(paper_bin as u8, paper_bin as u8, paper_bin as u8)).l;
-    let ink_l = rgb_to_oklab(Rgb::new(ink_bin as u8, ink_bin as u8, ink_bin as u8)).l;
+    (paper_bin as u8, ink_bin as u8)
+}
+
+#[allow(dead_code)]
+pub fn estimate_paper_and_ink(rgba: &[u8]) -> (f32, f32) {
+    let (paper_bin, ink_bin) = estimate_paper_and_ink_bins(rgba);
+    let paper_l = rgb_to_oklab(Rgb::new(paper_bin, paper_bin, paper_bin)).l;
+    let ink_l = rgb_to_oklab(Rgb::new(ink_bin, ink_bin, ink_bin)).l;
     (paper_l.max(0.7), ink_l.min(0.4))
+}
+
+fn with_cached_lut<R>(
+    theme: Theme,
+    paper_bin: u8,
+    ink_bin: u8,
+    f: impl FnOnce(&RecolorLut) -> R,
+) -> R {
+    use std::cell::RefCell;
+    type CacheKey = (Rgb, Rgb, u8, u8);
+    thread_local! {
+        static LUT_CACHE: RefCell<Vec<(CacheKey, RecolorLut)>> = const { RefCell::new(Vec::new()) };
+    }
+    let key: CacheKey = (theme.bg, theme.fg, paper_bin, ink_bin);
+    LUT_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+            let last = cache.len() - 1;
+            if pos != last {
+                let entry = cache.remove(pos);
+                cache.push(entry);
+            }
+            return f(&cache[last].1);
+        }
+        let paper_l = rgb_to_oklab(Rgb::new(paper_bin, paper_bin, paper_bin))
+            .l
+            .max(0.7);
+        let ink_l = rgb_to_oklab(Rgb::new(ink_bin, ink_bin, ink_bin)).l.min(0.4);
+        let lut = RecolorLut::build(theme, paper_l, ink_l);
+        if cache.len() >= 4 {
+            cache.remove(0);
+        }
+        cache.push((key, lut));
+        let last = cache.len() - 1;
+        f(&cache[last].1)
+    })
+}
+
+fn is_white_bg_diagram(rgba: &[u8], width: u32, height: u32, rect: PixelRect) -> bool {
+    let x0 = rect.x.min(width);
+    let y0 = rect.y.min(height);
+    let x1 = rect.x.saturating_add(rect.w).min(width);
+    let y1 = rect.y.saturating_add(rect.h).min(height);
+    let rw = x1.saturating_sub(x0);
+    let rh = y1.saturating_sub(y0);
+    if rw < 4 || rh < 4 {
+        return false;
+    }
+
+    let bw = (rw.min(rh) / 32).max(2);
+    let step = ((((rw as u64) * (rh as u64)) / 8192) as f64).sqrt().floor() as u32;
+    let step = step.max(1);
+
+    let mut border_total = 0u32;
+    let mut border_white = 0u32;
+    let mut total = 0u32;
+    let mut white = 0u32;
+    let mut light_canvas = 0u32;
+    let mut chroma_seen = [false; 4096];
+    let mut chroma_buckets = 0u32;
+
+    let mut y = y0;
+    while y < y1 {
+        let row = (y as usize) * (width as usize) * 4;
+        let mut x = x0;
+        while x < x1 {
+            let idx = row + (x as usize) * 4;
+            let r = rgba[idx];
+            let g = rgba[idx + 1];
+            let b = rgba[idx + 2];
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let is_w = r >= 245 && g >= 245 && b >= 245;
+            let is_light = r >= 224 && g >= 224 && b >= 224 && (max_c - min_c) <= 18;
+            total += 1;
+            if is_w {
+                white += 1;
+            }
+            if is_light {
+                light_canvas += 1;
+            }
+            if max_c - min_c >= 24 {
+                let bucket =
+                    (((r >> 4) as usize) << 8) | (((g >> 4) as usize) << 4) | ((b >> 4) as usize);
+                if !chroma_seen[bucket] {
+                    chroma_seen[bucket] = true;
+                    chroma_buckets += 1;
+                }
+            }
+            if x < x0 + bw
+                || x >= x1.saturating_sub(bw)
+                || y < y0 + bw
+                || y >= y1.saturating_sub(bw)
+            {
+                border_total += 1;
+                if is_w {
+                    border_white += 1;
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+
+    if total == 0 || border_total == 0 {
+        return false;
+    }
+    let border_frac = border_white as f32 / border_total as f32;
+    let total_frac = white as f32 / total as f32;
+    let light_frac = light_canvas as f32 / total as f32;
+
+    if rw < 32 || rh < 32 {
+        return border_frac >= 0.40 && (0.25..=0.995).contains(&total_frac);
+    }
+
+    total_frac <= 0.995
+        && light_frac <= 0.995
+        && ((border_frac >= 0.80 && total_frac >= 0.65)
+            || (border_frac >= 0.72 && light_frac >= 0.65)
+            || (border_frac >= 0.85 && total_frac >= 0.42 && chroma_buckets <= 96))
+}
+
+fn tighten_colorbar_mask(rgba: &[u8], width: u32, height: u32, rect: PixelRect) -> PixelRect {
+    let x0 = rect.x.min(width);
+    let y0 = rect.y.min(height);
+    let x1 = rect.x.saturating_add(rect.w).min(width);
+    let y1 = rect.y.saturating_add(rect.h).min(height);
+    let rw = x1.saturating_sub(x0);
+    let rh = y1.saturating_sub(y0);
+    let is_narrow_strip =
+        (rw < 96 && rh >= rw.saturating_mul(3)) || (rh < 96 && rw >= rh.saturating_mul(3));
+    if !is_narrow_strip || rw < 4 || rh < 4 {
+        return rect;
+    }
+
+    let mut border_total = 0u32;
+    let mut border_white = 0u32;
+    let mut min_cx = u32::MAX;
+    let mut max_cx = 0u32;
+    let mut min_cy = u32::MAX;
+    let mut max_cy = 0u32;
+
+    for y in y0..y1 {
+        let row = (y as usize) * (width as usize) * 4;
+        for x in x0..x1 {
+            let idx = row + (x as usize) * 4;
+            let r = rgba[idx];
+            let g = rgba[idx + 1];
+            let b = rgba[idx + 2];
+            if x == x0 || x + 1 == x1 || y == y0 || y + 1 == y1 {
+                border_total += 1;
+                if r >= 245 && g >= 245 && b >= 245 {
+                    border_white += 1;
+                }
+            }
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            if max_c - min_c >= 24 {
+                min_cx = min_cx.min(x);
+                max_cx = max_cx.max(x);
+                min_cy = min_cy.min(y);
+                max_cy = max_cy.max(y);
+            }
+        }
+    }
+
+    if border_total == 0
+        || (border_white as f32 / border_total as f32) < 0.35
+        || min_cx > max_cx
+        || min_cy > max_cy
+    {
+        return rect;
+    }
+
+    PixelRect {
+        x: min_cx,
+        y: min_cy,
+        w: max_cx - min_cx + 1,
+        h: max_cy - min_cy + 1,
+    }
 }
 
 pub fn recolor_page_rgba(
@@ -365,29 +551,43 @@ pub fn recolor_page_rgba(
         .iter()
         .copied()
         .filter(|rect| {
+            // Hairlines and LaTeX/dvips rules compiled as 1-15 px bitmap strips must
+            // recolor with the surrounding text instead of staying pitch black on dark bg.
+            if rect.w < 16 || rect.h < 16 {
+                return false;
+            }
             let area = (rect.w as u64) * (rect.h as u64);
             page_area > 0 && area * 100 < page_area * 75
         })
+        .map(|rect| tighten_colorbar_mask(rgba, width, height, rect))
+        .filter(|rect| {
+            // White-background line diagrams (e.g. rasterized TikZ/flowcharts) blend into
+            // the terminal theme while photos and tightened colorbar cores remain masked.
+            !is_white_bg_diagram(rgba, width, height, *rect)
+        })
         .collect();
 
-    let (paper_l, ink_l) = estimate_paper_and_ink(rgba);
-    let lut = RecolorLut::build(theme, paper_l, ink_l);
-
-    for y in 0..height {
-        let row_offset = (y as usize) * (width as usize) * 4;
-        for x in 0..width {
-            if active_masks.iter().any(|m| {
-                x >= m.x && x < m.x.saturating_add(m.w) && y >= m.y && y < m.y.saturating_add(m.h)
-            }) {
-                continue;
+    let (paper_bin, ink_bin) = estimate_paper_and_ink_bins(rgba);
+    with_cached_lut(theme, paper_bin, ink_bin, |lut| {
+        for y in 0..height {
+            let row_offset = (y as usize) * (width as usize) * 4;
+            for x in 0..width {
+                if active_masks.iter().any(|m| {
+                    x >= m.x
+                        && x < m.x.saturating_add(m.w)
+                        && y >= m.y
+                        && y < m.y.saturating_add(m.h)
+                }) {
+                    continue;
+                }
+                let idx = row_offset + (x as usize) * 4;
+                let mapped = lut.map(rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+                rgba[idx] = mapped.r;
+                rgba[idx + 1] = mapped.g;
+                rgba[idx + 2] = mapped.b;
             }
-            let idx = row_offset + (x as usize) * 4;
-            let mapped = lut.map(rgba[idx], rgba[idx + 1], rgba[idx + 2]);
-            rgba[idx] = mapped.r;
-            rgba[idx + 1] = mapped.g;
-            rgba[idx + 2] = mapped.b;
         }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -548,5 +748,191 @@ mod tests {
         recolor_page_rgba(&mut rgba, 80, 80, theme, &[]);
         assert_ne!(&rgba[..3], &[cream.r, cream.g, cream.b]);
         assert!((rgba[0] as i32 - theme.bg.r as i32).abs() <= 4);
+    }
+
+    #[test]
+    fn thin_hairline_rule_is_recolored_not_masked() {
+        let theme = dark_theme();
+        let mut rgba = solid(160, 120, Rgb::new(255, 255, 255));
+        for y in 40..42 {
+            for x in 20..140 {
+                let idx = (y * 160 + x) * 4;
+                rgba[idx] = 0;
+                rgba[idx + 1] = 0;
+                rgba[idx + 2] = 0;
+            }
+        }
+        let rule = PixelRect {
+            x: 20,
+            y: 40,
+            w: 120,
+            h: 2,
+        };
+        recolor_page_rgba(&mut rgba, 160, 120, theme, &[rule]);
+        let idx = (40 * 160 + 50) * 4;
+        assert!(
+            (rgba[idx] as i32 - theme.fg.r as i32).abs() <= 4,
+            "expected light theme.fg on table rule, got {:?}",
+            &rgba[idx..idx + 3]
+        );
+    }
+
+    #[test]
+    fn white_background_line_diagram_is_recolored_into_theme() {
+        let theme = dark_theme();
+        let mut rgba = solid(200, 200, Rgb::new(255, 255, 255));
+        // Draw a green triangle outline + black label inside (20..120, 20..120).
+        for x in 40..100 {
+            let idx = (50 * 200 + x) * 4;
+            rgba[idx] = 20;
+            rgba[idx + 1] = 140;
+            rgba[idx + 2] = 30;
+            let idx2 = (70 * 200 + x) * 4;
+            rgba[idx2] = 0;
+            rgba[idx2 + 1] = 0;
+            rgba[idx2 + 2] = 0;
+        }
+        let diagram = PixelRect {
+            x: 20,
+            y: 20,
+            w: 100,
+            h: 100,
+        };
+        recolor_page_rgba(&mut rgba, 200, 200, theme, &[diagram]);
+        let bg_idx = (25 * 200 + 25) * 4;
+        assert!((rgba[bg_idx] as i32 - theme.bg.r as i32).abs() <= 4);
+        let green_idx = (50 * 200 + 50) * 4;
+        assert!(rgba[green_idx + 1] > rgba[green_idx] + 20);
+        let ink_idx = (70 * 200 + 50) * 4;
+        assert!((rgba[ink_idx] as i32 - theme.fg.r as i32).abs() <= 4);
+    }
+
+    #[test]
+    fn seaborn_light_neutral_plot_is_recolored_and_photo_stays_masked() {
+        let theme = dark_theme();
+        let mut rgba = solid(200, 200, Rgb::new(255, 255, 255));
+        // Seaborn-like light neutral lavender plot background (#eaeaf2) with colored curves.
+        for y in 26..114 {
+            for x in 26..114 {
+                let idx = (y * 200 + x) * 4;
+                rgba[idx] = 234;
+                rgba[idx + 1] = 234;
+                rgba[idx + 2] = 242;
+            }
+        }
+        for x in 32..108 {
+            let idx = (60 * 200 + x) * 4;
+            rgba[idx] = 210;
+            rgba[idx + 1] = 50;
+            rgba[idx + 2] = 50;
+        }
+        let plot = PixelRect {
+            x: 20,
+            y: 20,
+            w: 100,
+            h: 100,
+        };
+        recolor_page_rgba(&mut rgba, 200, 200, theme, &[plot]);
+        let bg_idx = (22 * 200 + 22) * 4;
+        assert!((rgba[bg_idx] as i32 - theme.bg.r as i32).abs() <= 4);
+        let curve = (60 * 200 + 60) * 4;
+        assert!(rgba[curve] > rgba[curve + 1] + 20);
+
+        // Real dark/colorful photograph (non-white border) must remain untouched.
+        let mut photo_page = solid(200, 200, Rgb::new(255, 255, 255));
+        for y in 20..120 {
+            for x in 20..120 {
+                let idx = (y * 200 + x) * 4;
+                photo_page[idx] = 40;
+                photo_page[idx + 1] = 90;
+                photo_page[idx + 2] = 170;
+            }
+        }
+        recolor_page_rgba(&mut photo_page, 200, 200, theme, &[plot]);
+        let inside = (60 * 200 + 60) * 4;
+        assert_eq!(&photo_page[inside..inside + 3], &[40, 90, 170]);
+    }
+
+    #[test]
+    fn small_white_bg_arrow_icon_is_recolored() {
+        let theme = dark_theme();
+        let mut rgba = solid(160, 160, Rgb::new(255, 255, 255));
+        // 18x42 icon rect with white background and a red arrow down the middle.
+        for y in 45..77 {
+            for x in 56..62 {
+                let idx = (y * 160 + x) * 4;
+                rgba[idx] = 220;
+                rgba[idx + 1] = 20;
+                rgba[idx + 2] = 20;
+            }
+        }
+        let icon = PixelRect {
+            x: 50,
+            y: 40,
+            w: 18,
+            h: 42,
+        };
+        recolor_page_rgba(&mut rgba, 160, 160, theme, &[icon]);
+        let corner = (41 * 160 + 51) * 4;
+        assert!((rgba[corner] as i32 - theme.bg.r as i32).abs() <= 4);
+        let arrow = (60 * 160 + 58) * 4;
+        assert!(rgba[arrow] > rgba[arrow + 1] + 40);
+    }
+
+    #[test]
+    fn colorbar_strip_keeps_rainbow_and_recolors_white_tick_margin() {
+        let theme = dark_theme();
+        let mut rgba = solid(200, 240, Rgb::new(255, 255, 255));
+        // Colorbar rect at x=120..160 (w=40), y=20..220 (h=200):
+        // Left half (122..138, 24..216) = rainbow bar; right half (142..156) = black tick text on white.
+        for y in 24..216 {
+            for x in 122..138 {
+                let idx = (y * 200 + x) * 4;
+                rgba[idx] = 20;
+                rgba[idx + 1] = 40;
+                rgba[idx + 2] = 210;
+            }
+        }
+        for y in (30..210).step_by(20) {
+            for x in 144..154 {
+                let idx = (y * 200 + x) * 4;
+                rgba[idx] = 0;
+                rgba[idx + 1] = 0;
+                rgba[idx + 2] = 0;
+            }
+        }
+        let colorbar = PixelRect {
+            x: 120,
+            y: 20,
+            w: 40,
+            h: 200,
+        };
+        recolor_page_rgba(&mut rgba, 200, 240, theme, &[colorbar]);
+        // Rainbow core keeps exact original blue color.
+        let bar_px = (100 * 200 + 130) * 4;
+        assert_eq!(&rgba[bar_px..bar_px + 3], &[20, 40, 210]);
+        // White margin behind tick labels melts into dark theme.bg.
+        let margin_px = (100 * 200 + 148) * 4;
+        assert!((rgba[margin_px] as i32 - theme.bg.r as i32).abs() <= 4);
+        // Black tick digit recolors to light theme.fg.
+        let tick_px = (30 * 200 + 148) * 4;
+        assert!((rgba[tick_px] as i32 - theme.fg.r as i32).abs() <= 4);
+    }
+
+    #[test]
+    fn cached_lut_matches_fresh_build_byte_for_byte() {
+        let theme = dark_theme();
+        let mut a = solid(80, 80, Rgb::new(250, 248, 244));
+        for x in 10..40 {
+            let idx = (20 * 80 + x) * 4;
+            a[idx] = 200;
+            a[idx + 1] = 35;
+            a[idx + 2] = 45;
+        }
+        let mut b = a.clone();
+        // First call populates thread-local cache; second call hits cache.
+        recolor_page_rgba(&mut a, 80, 80, theme, &[]);
+        recolor_page_rgba(&mut b, 80, 80, theme, &[]);
+        assert_eq!(a, b);
     }
 }

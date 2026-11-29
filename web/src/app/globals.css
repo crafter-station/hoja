@@ -27,7 +27,7 @@ body {
 .hoja-journey {
   position: relative;
   width: 100%;
-  height: 640svh;
+  height: 800svh;
   touch-action: pan-y;
 }
 
@@ -813,6 +813,106 @@ body {
   white-space: nowrap;
 }
 
+/* ============================================================================
+ * Ch 4: Bidirectional annotations on the live sheet
+ * Solid human amber bars, dashed rose agent marks, hollow agent badges
+ * ========================================================================== */
+.annot-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.annot-human-mark {
+  position: absolute;
+  pointer-events: none;
+}
+
+.annot-human-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    rgba(251, 191, 36, 0.42),
+    rgba(251, 191, 36, 0.24)
+  );
+  box-shadow: 0 0 16px rgba(251, 191, 36, 0.2);
+  transform-origin: left center;
+  will-change: transform;
+}
+
+.annot-agent-underline {
+  position: absolute;
+  height: 0;
+  border-bottom: 2px dashed #fb7185;
+  filter: drop-shadow(0 0 6px rgba(251, 113, 133, 0.35));
+  transform-origin: left center;
+  will-change: transform;
+}
+
+.annot-agent-badge {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 0.48rem;
+  border: 1px dashed #fb7185;
+  border-radius: var(--radius-pill);
+  background: rgba(9, 9, 11, 0.55);
+  color: #fb7185;
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transform-origin: left center;
+  will-change: transform, opacity;
+}
+
+.hoja-statusbar .annot-count {
+  margin-left: 0.35rem;
+  color: #fbbf24;
+}
+
+.hoja-statusbar .annot-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.42rem;
+  border: 1px solid rgba(134, 239, 172, 0.3);
+  border-radius: var(--radius-pill);
+  background: rgba(134, 239, 172, 0.08);
+  color: #86efac;
+  font-size: 0.6rem;
+  letter-spacing: 0.03em;
+}
+
+.annot-cmd {
+  font-size: 0.68rem;
+  line-height: 1.5;
+  color: var(--fg);
+  word-break: break-word;
+}
+
+.annot-keys {
+  font-size: 0.64rem;
+  line-height: 1.45;
+  color: var(--terminal-subtle);
+}
+
+.annot-keys kbd {
+  padding: 0.06rem 0.3rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 4px;
+  background: rgba(244, 244, 245, 0.06);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+}
+
 /* Signature Moment #2: Flying 2x region.png card (Equation (1) -> fx drop slot) */
 .flying-region-card {
   position: absolute;
@@ -1059,7 +1159,7 @@ body {
 }
 
 /* ============================================================================
- * Mobile Responsive (390x844 — Deliberate vertical scrolly-telling)
+ * Mobile Responsive (390x844, deliberate vertical scrolly-telling)
  * ========================================================================== */
 @media (max-width: 820px) {
   :root {
@@ -1068,7 +1168,7 @@ body {
   }
 
   .hoja-journey {
-    height: 540svh;
+    height: 700svh;
   }
 
   .chrome-bottom-left {
@@ -1153,7 +1253,7 @@ body {
 
   .measure-watch-shell {
     top: 3.45rem;
-    height: 36svh;
+    height: 42svh;
   }
 
   .terminal-titlebar {
@@ -1192,6 +1292,20 @@ body {
   .code-card {
     padding: 0.42rem 0.55rem;
     font-size: 0.68rem;
+    overflow-wrap: anywhere;
+  }
+
+  .pane-watch .code-card {
+    font-size: 0.58rem;
+    line-height: 1.3;
+  }
+
+  .pane-watch .code-card-label {
+    display: none;
+  }
+
+  .pane-watch .agent-footer {
+    display: none;
   }
 
   .hoja-statusbar {
@@ -1201,6 +1315,17 @@ body {
 
   .hoja-statusbar .hints {
     display: none;
+  }
+
+  .annot-agent-badge {
+    height: 18px;
+    padding: 0 0.36rem;
+    font-size: 0.52rem;
+  }
+
+  .annot-cmd,
+  .annot-keys {
+    font-size: 0.62rem;
   }
 
   .finale-layer {

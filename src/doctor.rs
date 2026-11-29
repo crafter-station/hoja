@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::kitty::{TerminalMetrics, present_rgba_direct, probe_kitty_graphics};
+use crate::kitty::{
+    TerminalMetrics, present_rgba_direct, probe_kitty_graphics, probe_kitty_transport,
+};
 use crate::setup::find_pdfium_lib;
 use crate::theme::{ThemeSource, probe_theme};
 
@@ -21,6 +23,11 @@ pub fn run_doctor() -> Result<()> {
     let term_program = std::env::var("TERM_PROGRAM").unwrap_or_else(|_| "unknown".into());
     let metrics = TerminalMetrics::query();
     let kitty_ok = probe_kitty_graphics(Duration::from_millis(150));
+    let kitty_transport = if kitty_ok {
+        probe_kitty_transport(Duration::from_millis(100))
+    } else {
+        crate::kitty::KittyTransport::Direct
+    };
     let theme = probe_theme(Duration::from_millis(150));
     let pdfium = find_pdfium_lib();
     let tectonic = command_version("tectonic");
@@ -31,12 +38,17 @@ pub fn run_doctor() -> Result<()> {
     println!("terminal:       {term_program}");
     println!(
         "pane:           {}x{} cells ({}x{} px, cell {}x{} px)",
-        metrics.cols, metrics.rows, metrics.width_px, metrics.height_px, metrics.cell_w, metrics.cell_h
+        metrics.cols,
+        metrics.rows,
+        metrics.width_px,
+        metrics.height_px,
+        metrics.cell_w,
+        metrics.cell_h
     );
-    println!(
-        "kitty graphics: {}",
-        if kitty_ok { "yes" } else { "no" }
-    );
+    println!("kitty graphics: {}", if kitty_ok { "yes" } else { "no" });
+    if kitty_ok {
+        println!("kitty transport: {}", kitty_transport.label());
+    }
     println!(
         "theme (osc):    {} (bg {} \x1b[48;2;{};{};{}m  \x1b[0m, fg {} \x1b[48;2;{};{};{}m  \x1b[0m)",
         match theme.source {
@@ -61,11 +73,15 @@ pub fn run_doctor() -> Result<()> {
     );
     println!(
         "tectonic:       {}",
-        tectonic.as_deref().unwrap_or("missing (optional, for .tex)")
+        tectonic
+            .as_deref()
+            .unwrap_or("missing (optional, for .tex)")
     );
     println!(
         "typst:          {}",
-        typst.as_deref().unwrap_or("missing (optional, for .md math)")
+        typst
+            .as_deref()
+            .unwrap_or("missing (optional, for .md math)")
     );
 
     if kitty_ok && io::stdout().is_terminal() {

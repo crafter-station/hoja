@@ -3,6 +3,8 @@
 import {
   CHAPTER_STOPS,
   type ChapterId,
+  clamp01,
+  easeOutCubic,
   evaluateTimeline,
   lerp,
   range01,
@@ -168,6 +170,12 @@ const CHAPTER_WORLD: Record<
     hint: "03 · Equation → Agent ↓",
   },
   4: {
+    bg: "#0a0b0e",
+    glow: "#1c1522",
+    telemetry: "Bidirectional · solid human · dashed agent · GPU a=p",
+    hint: "04 · Agent <-> Reader ↓",
+  },
+  5: {
     bg: "#09090b",
     glow: "#1d1612",
     telemetry: "Live Watch · typst + mitex · --watch",
@@ -226,6 +234,12 @@ function computeAspectNoteWindow(
   const padY = (fitH - 0.94) * 0.5;
   return [0.03, 0.03 - padY, 0.97, 0.97 + padY];
 }
+
+// Ch 4 bidirectional annotation geometry in paper UV (top-left origin),
+// snapped to the paragraph above Equation (1) and to Equation (1) itself.
+const ANNOT_HUMAN_RECT = { x: 0.145, y: 0.296, w: 0.452, h: 0.0128 };
+const ANNOT_AGENT_RECT = { x: 0.32, y: 0.408, w: 0.468, h: 0 };
+const ANNOT_BADGE_ANCHOR = { x: 0.812, y: 0.3905 };
 
 function HojaMark({ size = 24 }: { size?: number }) {
   const h = Math.round(size * (64 / 56));
@@ -306,17 +320,24 @@ export function HojaExperience() {
   const ch1CopyRef = useRef<HTMLDivElement | null>(null);
   const ch2HeadRef = useRef<HTMLDivElement | null>(null);
   const ch3HeadRef = useRef<HTMLDivElement | null>(null);
+  const ch4HeadRef = useRef<HTMLDivElement | null>(null);
 
   const terminalRef = useRef<HTMLElement | null>(null);
   const cropRailRef = useRef<HTMLDivElement | null>(null);
   const paneCh2Ref = useRef<HTMLDivElement | null>(null);
   const paneCh3Ref = useRef<HTMLDivElement | null>(null);
   const paneCh4Ref = useRef<HTMLDivElement | null>(null);
+  const paneWatchRef = useRef<HTMLDivElement | null>(null);
   const dropSlotRef = useRef<HTMLDivElement | null>(null);
   const agentRespRef = useRef<HTMLDivElement | null>(null);
   const rubberBandRef = useRef<HTMLDivElement | null>(null);
   const flyingCardRef = useRef<HTMLDivElement | null>(null);
   const finaleRef = useRef<HTMLDivElement | null>(null);
+  const annotLayerRef = useRef<HTMLDivElement | null>(null);
+  const annotHumanRef = useRef<HTMLDivElement | null>(null);
+  const annotHumanFillRef = useRef<HTMLSpanElement | null>(null);
+  const annotAgentRef = useRef<HTMLDivElement | null>(null);
+  const annotBadgeRef = useRef<HTMLDivElement | null>(null);
 
   const rendererRef = useRef<OklabDualRenderer | null>(null);
   const layoutRef = useRef<MeasuredLayout | null>(null);
@@ -430,8 +451,12 @@ export function HojaExperience() {
       ch3HeadRef.current.style.opacity = String(s.ch3HeadOpacity);
       ch3HeadRef.current.style.transform = `translate3d(0, ${14 * (1 - s.ch3HeadOpacity)}px, 0)`;
     }
+    if (ch4HeadRef.current) {
+      ch4HeadRef.current.style.opacity = String(s.ch4HeadOpacity);
+      ch4HeadRef.current.style.transform = `translate3d(0, ${14 * (1 - s.ch4HeadOpacity)}px, 0)`;
+    }
 
-    // 2. Shared Ghostty split terminal (Ch 2 -> Ch 3 -> Ch 4 compact)
+    // 2. Shared Ghostty split terminal (Ch 2 -> Ch 3 -> Ch 4 -> Ch 5 compact)
     const termRect = lerpRect(
       layout.termFullRect,
       layout.termCompactRect,
@@ -448,17 +473,26 @@ export function HojaExperience() {
       cropRailRef.current.style.opacity = String(s.cropRailOpacity);
     }
 
-    // Right pane crossfades cleanly between Ch 2 (idle fx), Ch 3 (3-step handoff), Ch 4 (sample-math.md)
-    const ch3Mix = range01(s.progress, 0.49, 0.54);
-    const ch4Mix = range01(s.progress, 0.74, 0.82);
+    // Right pane crossfades cleanly between Ch 2 (idle fx), Ch 3 (3-step handoff),
+    // Ch 4 (annot CLI) and Ch 5 (sample-math.md live buffer)
+    const ch3Mix = range01(s.progress, 0.36, 0.41);
+    const annotMix = range01(s.progress, 0.58, 0.64);
+    const watchMix = range01(s.progress, 0.79, 0.85);
     if (paneCh2Ref.current) {
-      paneCh2Ref.current.style.opacity = String((1 - ch3Mix) * (1 - ch4Mix));
+      paneCh2Ref.current.style.opacity = String(
+        (1 - ch3Mix) * (1 - annotMix) * (1 - watchMix),
+      );
     }
     if (paneCh3Ref.current) {
-      paneCh3Ref.current.style.opacity = String(ch3Mix * (1 - ch4Mix));
+      paneCh3Ref.current.style.opacity = String(
+        ch3Mix * (1 - annotMix) * (1 - watchMix),
+      );
     }
     if (paneCh4Ref.current) {
-      paneCh4Ref.current.style.opacity = String(ch4Mix);
+      paneCh4Ref.current.style.opacity = String(annotMix * (1 - watchMix));
+    }
+    if (paneWatchRef.current) {
+      paneWatchRef.current.style.opacity = String(watchMix);
     }
     if (agentRespRef.current) {
       agentRespRef.current.style.opacity = String(s.agentResponseOpacity);
@@ -481,7 +515,7 @@ export function HojaExperience() {
           ? `0 20px 48px rgba(0,0,0,${(0.56 * (1 - s.dockT)).toFixed(3)})`
           : "none";
       sheetBoxRef.current.style.cursor =
-        s.progress < 0.14 ? "ew-resize" : "default";
+        s.progress < 0.1 ? "ew-resize" : "default";
     }
 
     if (paperRimRef.current) {
@@ -535,7 +569,41 @@ export function HojaExperience() {
       renderer.render();
     }
 
-    // 5. Ch 3 exact 3px pixel rubber-band selection aligned to Equation (1)
+    // 5. Ch 4 bidirectional annotation marks, pixel-aligned on the live paper UV
+    const annotFade = 1 - easeOutCubic(range01(s.progress, 0.74, 0.8));
+    const annotAlpha = clamp01(s.annotT * annotFade);
+    const humanSweep = easeOutCubic(range01(s.annotT, 0.0, 0.55));
+    const agentSweep = easeOutCubic(range01(s.annotT, 0.32, 1.0));
+    const badgeT = clamp01(range01(s.annotT, 0.42, 0.82));
+    const winX = Math.max(0.001, x1 - x0);
+    const winY = Math.max(0.001, y1 - y0);
+
+    if (annotLayerRef.current) {
+      annotLayerRef.current.style.opacity = String(annotAlpha);
+    }
+    if (annotHumanRef.current) {
+      annotHumanRef.current.style.left = `${((ANNOT_HUMAN_RECT.x - x0) / winX) * 100}%`;
+      annotHumanRef.current.style.top = `${((ANNOT_HUMAN_RECT.y - y0) / winY) * 100}%`;
+      annotHumanRef.current.style.width = `${(ANNOT_HUMAN_RECT.w / winX) * 100}%`;
+      annotHumanRef.current.style.height = `${(ANNOT_HUMAN_RECT.h / winY) * 100}%`;
+    }
+    if (annotHumanFillRef.current) {
+      annotHumanFillRef.current.style.transform = `scaleX(${lerp(0.06, 1, humanSweep)})`;
+    }
+    if (annotAgentRef.current) {
+      annotAgentRef.current.style.left = `${((ANNOT_AGENT_RECT.x - x0) / winX) * 100}%`;
+      annotAgentRef.current.style.top = `${((ANNOT_AGENT_RECT.y - y0) / winY) * 100}%`;
+      annotAgentRef.current.style.width = `${(ANNOT_AGENT_RECT.w / winX) * 100}%`;
+      annotAgentRef.current.style.transform = `scaleX(${lerp(0.04, 1, agentSweep)})`;
+    }
+    if (annotBadgeRef.current) {
+      annotBadgeRef.current.style.left = `${((ANNOT_BADGE_ANCHOR.x - x0) / winX) * 100}%`;
+      annotBadgeRef.current.style.top = `${((ANNOT_BADGE_ANCHOR.y - y0) / winY) * 100}%`;
+      annotBadgeRef.current.style.opacity = String(annotAlpha * badgeT);
+      annotBadgeRef.current.style.transform = `translate3d(0, ${8 * (1 - badgeT)}px, 0) scale(${lerp(0.72, 1, badgeT)})`;
+    }
+
+    // 6. Ch 3 exact 3px pixel rubber-band selection aligned to Equation (1)
     const [ex0, ey0, ex1, ey1] = PAPER_METRICS.eqSelectRect;
     const rbLeftPct = (ex0 - x0) / Math.max(0.001, x1 - x0);
     const rbTopPct = (ey0 - y0) / Math.max(0.001, y1 - y0);
@@ -552,7 +620,7 @@ export function HojaExperience() {
       rubberBandRef.current.style.transform = `scale(${sweepScale})`;
     }
 
-    // 6. Signature Moment #2: Flying 2x region.png card lifts off Eq (1) and crosses divider into fx
+    // 7. Signature Moment #2: Flying 2x region.png card lifts off Eq (1) and crosses divider into fx
     if (flyingCardRef.current) {
       const startLeft = liveSheetRect.left + rbLeftPct * liveSheetRect.width;
       const startTop = liveSheetRect.top + rbTopPct * liveSheetRect.height;
@@ -579,7 +647,7 @@ export function HojaExperience() {
       const flyTop = lerp(startTop, endTop, s.handoffT) - arcLift;
       const flyW = lerp(Math.min(startW, 380), endW, s.handoffT);
       const flyAlpha =
-        range01(s.handoffT, 0.0, 0.14) * (1 - range01(s.progress, 0.72, 0.77));
+        range01(s.handoffT, 0.0, 0.14) * (1 - range01(s.progress, 0.5, 0.55));
 
       flyingCardRef.current.style.left = `${flyLeft}px`;
       flyingCardRef.current.style.top = `${flyTop}px`;
@@ -588,7 +656,7 @@ export function HojaExperience() {
       flyingCardRef.current.style.opacity = String(flyAlpha);
     }
 
-    // 7. Ch 4 Monumental Wordmark + Copyable CLI Stack Finale
+    // 8. Ch 5 Monumental Wordmark + Copyable CLI Stack Finale
     if (finaleRef.current) {
       finaleRef.current.style.opacity = String(s.finaleT);
       finaleRef.current.style.transform = `translate3d(0, ${28 * (1 - s.finaleT)}px, 0)`;
@@ -709,7 +777,7 @@ export function HojaExperience() {
   // Optional direct drag-scrub on the Ch 1 paper sheet
   const handleSheetPointer = useCallback(
     (clientX: number) => {
-      if (progressRef.current >= 0.14 || !sheetBoxRef.current) return;
+      if (progressRef.current >= 0.1 || !sheetBoxRef.current) return;
       const rect = sheetBoxRef.current.getBoundingClientRect();
       const x = Math.max(
         0.04,
@@ -723,7 +791,7 @@ export function HojaExperience() {
 
   const world = CHAPTER_WORLD[chapter];
   const nextChapter: ChapterId =
-    chapter >= 4 ? 1 : ((chapter + 1) as ChapterId);
+    chapter >= 5 ? 1 : ((chapter + 1) as ChapterId);
 
   return (
     <div className="hoja-journey" ref={journeyRef} id="top">
@@ -761,16 +829,16 @@ export function HojaExperience() {
             type="button"
             className="chapter-nav-btn"
             onClick={() => scrollToChapter(nextChapter)}
-            aria-label={`Chapter ${chapter} of 4. Jump to chapter ${nextChapter}`}
+            aria-label={`Chapter ${chapter} of 5. Jump to chapter ${nextChapter}`}
           >
             <span className="dot" aria-hidden="true" />
-            <span>0{chapter} / 04</span>
+            <span>0{chapter} / 05</span>
             <span aria-hidden="true">→</span>
           </button>
           <button
             type="button"
             className="chrome-link"
-            onClick={() => scrollToChapter(4)}
+            onClick={() => scrollToChapter(5)}
           >
             Install
           </button>
@@ -830,7 +898,7 @@ export function HojaExperience() {
         </section>
 
         {/* ===================================================================
-            CHAPTERS 2 & 3: Editorial Headers Above Persistent Terminal
+            CHAPTERS 2, 3 & 4: Editorial Headers Above Persistent Terminal
             =================================================================== */}
         <div className="split-headers-band">
           <div className="split-head-item" ref={ch2HeadRef}>
@@ -858,6 +926,20 @@ export function HojaExperience() {
               52. Paste it straight into your coding agent pane.
             </p>
           </div>
+
+          <div className="split-head-item" ref={ch4HeadRef}>
+            <div>
+              <div className="eyebrow">04 · Bidirectional Study Desk</div>
+              <h2 className="chapter-title">
+                Your agent underlines <em>the paper live.</em>
+              </h2>
+            </div>
+            <p className="chapter-note">
+              Agent marks ride isolated sidecars, dashed rose underlines and
+              hollow badges beside your solid highlights: k keeps one, v hides
+              them, b opens the multi-doc stack, all at 0.05 ms GPU scroll.
+            </p>
+          </div>
         </div>
 
         {/* ===================================================================
@@ -876,20 +958,24 @@ export function HojaExperience() {
             </div>
             <div className="titlebar-tabs">
               <span className="titlebar-tab active">
-                {chapter === 4
+                {chapter === 5
                   ? "hoja sample-math.md --watch"
-                  : "hoja 2611.00402"}
+                  : chapter === 4
+                    ? "hoja 2611.00402 --annot"
+                    : "hoja 2611.00402"}
               </span>
               <span className="titlebar-tab">
-                {chapter === 4 ? "sample-math.md" : "fx · transformer"}
+                {chapter === 5 ? "sample-math.md" : "fx · transformer"}
               </span>
             </div>
             <div className="titlebar-right">
-              {chapter === 4
+              {chapter === 5
                 ? "typst + mitex · --watch"
-                : chapter === 3
-                  ? "OSC 52 · 2× region.png"
-                  : "Ghostty · split 1/2"}
+                : chapter === 4
+                  ? "annot layer · fx sidecar"
+                  : chapter === 3
+                    ? "OSC 52 · 2× region.png"
+                    : "Ghostty · split 1/2"}
             </div>
           </div>
 
@@ -907,10 +993,16 @@ export function HojaExperience() {
               </div>
               <div className="hoja-statusbar">
                 <span>
-                  {chapter === 4 ? (
+                  {chapter === 5 ? (
                     <>
                       sample-math.md &nbsp; p 1/1 &nbsp; 100% &nbsp;{" "}
                       <span className="mode-pill">[fit-w|crop|theme]</span>
+                    </>
+                  ) : chapter === 4 ? (
+                    <>
+                      2611.00402.pdf &nbsp; p 1/1 &nbsp; 148% &nbsp;{" "}
+                      <span className="mode-pill">[fit-w|crop|annot]</span>{" "}
+                      <span className="annot-count">2/4*</span>
                     </>
                   ) : chapter === 3 ? (
                     "copied path → ~/.cache/hoja/handoff/1764389120-p1/region.png"
@@ -922,18 +1014,24 @@ export function HojaExperience() {
                   )}
                 </span>
                 <span className="hints">
-                  {chapter === 4
-                    ? "typst live watch"
-                    : chapter === 3
-                      ? "OSC 52 clipboard"
-                      : "/: find · o: outline · y/drag: agent"}
+                  {chapter === 5 ? (
+                    "typst live watch"
+                  ) : chapter === 4 ? (
+                    <span className="annot-status-pill">
+                      100fps · 0ms · gpu
+                    </span>
+                  ) : chapter === 3 ? (
+                    "OSC 52 clipboard"
+                  ) : (
+                    "/: find · o: outline · y/drag: agent"
+                  )}
                 </span>
               </div>
             </div>
 
             <div className="split-divider" aria-hidden="true" />
 
-            {/* Right pane: Ch 2 idle fx -> Ch 3 honest 3-step handoff -> Ch 4 sample-math.md buffer */}
+            {/* Right pane: Ch 2 idle fx -> Ch 3 honest 3-step handoff -> Ch 4 annot CLI -> Ch 5 sample-math.md buffer */}
             <div className="pane-right-stage">
               {/* Ch 2 right pane */}
               <div className="pane-right-layer" ref={paneCh2Ref}>
@@ -1051,10 +1149,60 @@ export function HojaExperience() {
                 </div>
               </div>
 
-              {/* Ch 4 right pane: sample-math.md source (pays off the extracted Eq 1!) */}
+              {/* Ch 4 right pane: the real CLI call that writes an isolated agent sidecar */}
               <div
                 className="pane-right-layer"
                 ref={paneCh4Ref}
+                style={{ opacity: 0 }}
+              >
+                <div className="agent-header">
+                  <span className="agent-name">fx · study-1</span>
+                  <span className="syn-s">sidecar · applied</span>
+                </div>
+                <div className="agent-stream">
+                  <div className="annot-cmd">
+                    <span className="syn-o">$</span> hoja{" "}
+                    <span className="syn-s">annot</span>{" "}
+                    <span className="syn-f">apply</span>{" "}
+                    <span className="syn-o">--active</span>{" "}
+                    <span className="syn-o">--by</span> fx{" "}
+                    <span className="syn-o">--batch</span>{" "}
+                    <span className="syn-f">study-1</span>
+                  </div>
+                  <div className="code-card">
+                    <div className="code-card-label">
+                      <span>annotations/study-1.fx.json</span>
+                      <span>agent layer</span>
+                    </div>
+                    {"{"}
+                    <br />
+                    &nbsp;&nbsp;<span className="syn-s">"applied"</span>:{" "}
+                    <span className="syn-o">4</span>,
+                    <br />
+                    &nbsp;&nbsp;<span className="syn-s">"layer"</span>:{" "}
+                    <span className="syn-s">"fx"</span>,
+                    <br />
+                    &nbsp;&nbsp;<span className="syn-s">"marks"</span>:{" "}
+                    <span className="syn-o">2</span> underline,{" "}
+                    <span className="syn-o">2</span> note
+                    <br />
+                    {"}"}
+                  </div>
+                  <div className="annot-keys">
+                    Press <kbd>k</kbd> to keep · <kbd>v</kbd> to hide agent
+                    marks · hoja skills get core
+                  </div>
+                </div>
+                <div className="agent-footer">
+                  <span>human solid · agent dashed</span>
+                  <span>isolated sidecar</span>
+                </div>
+              </div>
+
+              {/* Ch 5 right pane: sample-math.md source (pays off the extracted Eq 1!) */}
+              <div
+                className="pane-right-layer pane-watch"
+                ref={paneWatchRef}
                 style={{ opacity: 0 }}
               >
                 <div className="agent-header">
@@ -1094,13 +1242,13 @@ export function HojaExperience() {
         </section>
 
         {/* ===================================================================
-            THE SINGLE PERSISTENT WEBGL2 SHEET (Ch 1 -> Ch 2 -> Ch 3 -> Ch 4)
+            THE SINGLE PERSISTENT WEBGL2 SHEET (Ch 1 -> Ch 2 -> Ch 3 -> Ch 4 -> Ch 5)
             =================================================================== */}
         <div
           className="persistent-sheet-box"
           ref={sheetBoxRef}
           onPointerDown={(e) => {
-            if (progressRef.current >= 0.14) return;
+            if (progressRef.current >= 0.1) return;
             draggingWipeRef.current = true;
             e.currentTarget.setPointerCapture(e.pointerId);
             handleSheetPointer(e.clientX);
@@ -1142,6 +1290,17 @@ export function HojaExperience() {
             />
           )}
 
+          {/* Ch 4: solid human bar, dashed agent underline, hollow agent badge */}
+          <div className="annot-layer" ref={annotLayerRef} aria-hidden="true">
+            <div className="annot-human-mark" ref={annotHumanRef}>
+              <span className="annot-human-fill" ref={annotHumanFillRef} />
+            </div>
+            <div className="annot-agent-underline" ref={annotAgentRef} />
+            <div className="annot-agent-badge" ref={annotBadgeRef}>
+              fx
+            </div>
+          </div>
+
           <div className="paper-rim" ref={paperRimRef} aria-hidden="true" />
 
           <div className="wipe-vernier-bottom" ref={vernierBottomRef}>
@@ -1177,7 +1336,7 @@ export function HojaExperience() {
         </div>
 
         {/* ===================================================================
-            CHAPTER 4 FINALE: Monumental Wordmark ABOVE Copyable CLI Stack
+            CHAPTER 5 FINALE: Monumental Wordmark ABOVE Copyable CLI Stack
             =================================================================== */}
         <section
           className="finale-layer"

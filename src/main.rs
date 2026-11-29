@@ -1,5 +1,7 @@
+mod annot_cli;
 mod annotations;
 mod compile;
+mod ctl;
 mod doc;
 mod doctor;
 mod handoff;
@@ -12,23 +14,29 @@ mod recolor;
 mod rex;
 mod scroll;
 mod setup;
+mod shelf;
+mod skills;
 mod source;
 mod state;
 mod term_text;
 mod theme;
 mod ui;
 
-use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::fs;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+
+use crate::annot_cli::CliExit;
 
 #[derive(Parser)]
 #[command(
     name = "hoja",
     version,
-    about = "Terminal PDF, paper, and LaTeX reader"
+    about = "Terminal PDF, paper, and LaTeX reader",
+    subcommand_precedence_over_arg = true
 )]
 struct Cli {
     #[command(subcommand)]
@@ -38,7 +46,7 @@ struct Cli {
         value_name = "SOURCE",
         help = "PDF, .tex, .md path, http(s) PDF URL, arXiv ID, or arXiv URL"
     )]
-    source: Option<String>,
+    sources: Vec<String>,
 
     #[arg(
         long,
@@ -74,6 +82,12 @@ struct Cli {
 
     #[arg(long, default_value_t = 1600, help = "Target pixel width for --png")]
     width: u32,
+
+    #[arg(
+        long,
+        help = "Show live FPS, frame time, and Kitty transport in the status bar"
+    )]
+    perf: bool,
 }
 
 #[derive(Subcommand)]
@@ -90,6 +104,21 @@ enum Commands {
         #[command(subcommand)]
         action: RexAction,
     },
+    #[command(about = "Read and write annotations as an agent")]
+    Annot {
+        #[command(subcommand)]
+        action: annot_cli::AnnotAction,
+    },
+    #[command(about = "Drive a running hoja reader through its control socket")]
+    Ctl {
+        #[command(subcommand)]
+        action: CtlAction,
+    },
+    #[command(about = "Read the embedded hoja skills")]
+    Skills {
+        #[command(subcommand)]
+        action: SkillsAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -98,6 +127,152 @@ enum RexAction {
     Install,
     #[command(about = "Remove the hoja Rex plugin registration")]
     Uninstall,
+}
+
+#[derive(Subcommand)]
+enum CtlAction {
+    #[command(about = "List live readers")]
+    Ls {
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
+    #[command(about = "Show reader and stack state")]
+    Status {
+        #[arg(long, value_name = "PID", help = "Target a specific reader")]
+        pid: Option<u32>,
+        #[arg(
+            long,
+            value_name = "BLOCK",
+            help = "Target the reader anchored to this block"
+        )]
+        block: Option<String>,
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
+    #[command(about = "Open a document in a running reader")]
+    Open {
+        #[arg(value_name = "TARGET", help = "PDF path, arXiv ID, or URL")]
+        target: String,
+        #[arg(long, help = "Focus the reader pane after opening")]
+        focus: bool,
+        #[arg(short = 'p', long, value_name = "N", help = "1-based page to show")]
+        page: Option<i32>,
+        #[arg(long, value_name = "PHRASE", help = "Highlight a phrase after opening")]
+        find: Option<String>,
+        #[arg(long, value_name = "AUTHOR", help = "Who asked for the open")]
+        by: Option<String>,
+        #[arg(long, value_name = "PID", help = "Target a specific reader")]
+        pid: Option<u32>,
+        #[arg(
+            long,
+            value_name = "BLOCK",
+            help = "Target the reader anchored to this block"
+        )]
+        block: Option<String>,
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
+    #[command(about = "Switch the active document")]
+    Switch {
+        #[arg(value_name = "QUERY", help = "1-based index or title substring")]
+        query: String,
+        #[arg(long, value_name = "PID", help = "Target a specific reader")]
+        pid: Option<u32>,
+        #[arg(
+            long,
+            value_name = "BLOCK",
+            help = "Target the reader anchored to this block"
+        )]
+        block: Option<String>,
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
+    #[command(about = "Close a document, or the active one")]
+    Close {
+        #[arg(value_name = "QUERY", help = "1-based index or title substring")]
+        query: Option<String>,
+        #[arg(long, value_name = "PID", help = "Target a specific reader")]
+        pid: Option<u32>,
+        #[arg(
+            long,
+            value_name = "BLOCK",
+            help = "Target the reader anchored to this block"
+        )]
+        block: Option<String>,
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
+    #[command(about = "Jump to a page")]
+    Goto {
+        #[arg(short = 'p', long, value_name = "N", help = "1-based page")]
+        page: i32,
+        #[arg(
+            long,
+            value_name = "FRAC",
+            help = "Optional vertical position inside the page"
+        )]
+        y: Option<f32>,
+        #[arg(
+            long,
+            value_name = "DOC",
+            help = "Target document, defaults to the active one"
+        )]
+        doc: Option<String>,
+        #[arg(long, value_name = "PID", help = "Target a specific reader")]
+        pid: Option<u32>,
+        #[arg(
+            long,
+            value_name = "BLOCK",
+            help = "Target the reader anchored to this block"
+        )]
+        block: Option<String>,
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
+    #[command(about = "Peek at the active page as text or PNG")]
+    Peek {
+        #[arg(long, help = "Print page text")]
+        text: bool,
+        #[arg(
+            long,
+            help = "Write the page as PNG, needs -o to choose the destination"
+        )]
+        png: bool,
+        #[arg(short = 'o', long, value_name = "PATH", help = "Output PNG path")]
+        output: Option<PathBuf>,
+        #[arg(long, help = "Overwrite an existing output file")]
+        force: bool,
+        #[arg(long, value_name = "PID", help = "Target a specific reader")]
+        pid: Option<u32>,
+        #[arg(
+            long,
+            value_name = "BLOCK",
+            help = "Target the reader anchored to this block"
+        )]
+        block: Option<String>,
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillsAction {
+    #[command(about = "List installed skills")]
+    List {
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
+    #[command(about = "Print one skill body")]
+    Get {
+        #[arg(value_name = "NAME", help = "Skill name")]
+        name: Option<String>,
+        #[arg(long, help = "Append the full reference")]
+        full: bool,
+        #[arg(long, help = "Print every non-hidden skill")]
+        all: bool,
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+    },
 }
 
 fn display_text(text: &str, is_tty: bool) -> String {
@@ -112,6 +287,10 @@ fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
+            if let Some(exit) = err.downcast_ref::<CliExit>() {
+                exit.emit();
+                return std::process::ExitCode::from(exit.code);
+            }
             let msg = format!("{err:#}");
             if std::io::stderr().is_terminal() {
                 eprintln!("Error: {}", term_text::sanitize_multiline(&msg));
@@ -130,61 +309,465 @@ fn run() -> Result<()> {
         Some(Commands::Setup { force }) => {
             setup::run_setup(force)?;
         }
-        Some(Commands::Doctor) => {
-            doctor::run_doctor()?;
-        }
+        Some(Commands::Doctor) => doctor::run_doctor()?,
         Some(Commands::Rex { action }) => match action {
             RexAction::Install => rex::install_rex_plugin()?,
             RexAction::Uninstall => rex::uninstall_rex_plugin()?,
         },
-        None => {
-            let Some(raw_source) = cli.source else {
-                bail!(
-                    "usage: hoja <file.pdf|file.tex|file.md|arxiv-id|url> | hoja setup | hoja doctor"
-                );
-            };
-            let password = cli.password.or_else(|| {
-                std::env::var("HOJA_PDF_PASSWORD")
-                    .ok()
-                    .filter(|s| !s.is_empty())
-            });
-            let resolved = source::resolve_source(&raw_source)?;
-            if cli.text {
-                let engine = doc::PdfEngine::load()?;
-                let pdf = engine.open(&resolved.pdf_path, password.as_deref())?;
-                let total = pdf.pages().len();
-                let is_tty = std::io::stdout().is_terminal();
-                if let Some(p) = cli.page {
-                    if p < 1 || p > total {
-                        bail!("page {p} out of range (1..={total})");
-                    }
-                    let text = doc::extract_page_text(&pdf, p - 1)?;
-                    print!("{}", display_text(&text, is_tty));
-                } else {
-                    for idx in 0..total {
-                        println!("--- page {} ---", idx + 1);
-                        let text = doc::extract_page_text(&pdf, idx)?;
-                        println!("{}", display_text(&text, is_tty));
-                    }
-                }
-            } else if cli.png {
-                let out_path = cli
-                    .output
-                    .ok_or_else(|| anyhow::anyhow!("--png requires -o <output.png>"))?;
-                let engine = doc::PdfEngine::load()?;
-                let pdf = engine.open(&resolved.pdf_path, password.as_deref())?;
-                let total = pdf.pages().len();
-                let p = cli.page.unwrap_or(1);
-                if p < 1 || p > total {
-                    bail!("page {p} out of range (1..={total})");
-                }
-                doc::export_page_png(&pdf, p - 1, cli.width, &out_path)?;
-                println!("{}", out_path.display());
-            } else {
-                reader::run_reader(&resolved, cli.paper, cli.watch, password)?;
-            }
-        }
+        Some(Commands::Annot { action }) => annot_cli::run(action)?,
+        Some(Commands::Ctl { action }) => run_ctl(action)?,
+        Some(Commands::Skills { action }) => match action {
+            SkillsAction::List { json } => skills::run_list(json)?,
+            SkillsAction::Get {
+                name,
+                full,
+                all,
+                json,
+            } => skills::run_get(name.as_deref(), full, all, json)?,
+        },
+        None => run_documents(cli)?,
     }
 
     Ok(())
+}
+
+fn run_documents(cli: Cli) -> Result<()> {
+    let Some(raw_source) = cli.sources.first().cloned() else {
+        bail!(
+            "usage: hoja <file.pdf|file.tex|file.md|arxiv-id|url> | hoja annot | hoja ctl | hoja skills | hoja setup | hoja doctor"
+        );
+    };
+    let password = cli.password.or_else(|| {
+        std::env::var("HOJA_PDF_PASSWORD")
+            .ok()
+            .filter(|s| !s.is_empty())
+    });
+    let single_shot = cli.text || cli.png;
+    let mut resolved_sources: Vec<source::ResolvedSource> = Vec::with_capacity(cli.sources.len());
+    if single_shot {
+        resolved_sources.push(source::resolve_source(&raw_source)?);
+    } else {
+        for raw in &cli.sources {
+            resolved_sources.push(source::resolve_source(raw)?);
+        }
+    }
+    let resolved = resolved_sources
+        .first()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("no sources"))?;
+    if cli.text {
+        let engine = doc::PdfEngine::load()?;
+        let pdf = engine.open(&resolved.pdf_path, password.as_deref())?;
+        let total = pdf.pages().len();
+        let is_tty = std::io::stdout().is_terminal();
+        if let Some(p) = cli.page {
+            if p < 1 || p > total {
+                bail!("page {p} out of range (1..={total})");
+            }
+            let text = doc::extract_page_text(&pdf, p - 1)?;
+            print!("{}", display_text(&text, is_tty));
+        } else {
+            for idx in 0..total {
+                println!("--- page {} ---", idx + 1);
+                let text = doc::extract_page_text(&pdf, idx)?;
+                println!("{}", display_text(&text, is_tty));
+            }
+        }
+        return Ok(());
+    }
+    if cli.png {
+        let out_path = cli
+            .output
+            .ok_or_else(|| anyhow::anyhow!("--png requires -o <output.png>"))?;
+        let engine = doc::PdfEngine::load()?;
+        let pdf = engine.open(&resolved.pdf_path, password.as_deref())?;
+        let total = pdf.pages().len();
+        let p = cli.page.unwrap_or(1);
+        if p < 1 || p > total {
+            bail!("page {p} out of range (1..={total})");
+        }
+        doc::export_page_png(&pdf, p - 1, cli.width, &out_path)?;
+        println!("{}", out_path.display());
+        return Ok(());
+    }
+    reader::run_reader(&resolved_sources, cli.paper, cli.watch, password, cli.perf)
+}
+
+fn work_dir() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn resolve_reader(
+    pid: Option<u32>,
+    block: Option<&str>,
+    json: bool,
+) -> Result<ctl::LiveReaderEntry> {
+    let run_dir = annot_cli::existing_run_dir().ok_or_else(|| {
+        annot_cli::exit_no_live_reader(json, "no live hoja reader; start hoja first")
+    })?;
+    let block = block
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    ctl::resolve_target_reader(&run_dir, pid, block.as_deref(), &work_dir()).ok_or_else(|| {
+        annot_cli::exit_no_live_reader(
+            json,
+            "no live hoja reader matched this directory, anchor block, or pid",
+        )
+    })
+}
+
+fn send_reader(
+    reader: &ctl::LiveReaderEntry,
+    request: &ctl::CtlRequest,
+    json: bool,
+) -> Result<ctl::CtlResponse> {
+    let run_dir = annot_cli::existing_run_dir().ok_or_else(|| {
+        annot_cli::exit_no_live_reader(json, "no live hoja reader; start hoja first")
+    })?;
+    let response = ctl::send_request_to_pid(&run_dir, reader.pid, request).map_err(|err| {
+        annot_cli::exit_error(json, format!("could not reach the reader: {err:#}"))
+    })?;
+    if !response.ok {
+        let message = response
+            .error
+            .unwrap_or_else(|| "the reader rejected the request".to_string());
+        return Err(annot_cli::exit_error(json, message));
+    }
+    Ok(response)
+}
+
+fn reader_json(reader: &ctl::LiveReaderEntry) -> serde_json::Value {
+    serde_json::json!({
+        "pid": reader.pid,
+        "socket": reader.sock_path,
+        "stack_key": reader.stack_key,
+        "stack_name": reader.stack_name,
+        "repo_root": reader.repo_root,
+        "cwd": reader.cwd,
+        "rex_block": reader.rex_block,
+        "anchor_block": reader.anchor_block,
+        "active_title": reader.active_title,
+        "doc_count": reader.doc_count,
+        "started_ms": reader.started_ms,
+        "last_focus_ms": reader.last_focus_ms,
+    })
+}
+
+fn print_response(response: &ctl::CtlResponse, json: bool, human: &str) -> Result<()> {
+    if json {
+        let payload = response
+            .data
+            .clone()
+            .unwrap_or_else(|| serde_json::json!({"ok": true}));
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        println!("{human}");
+    }
+    Ok(())
+}
+
+fn run_ctl(action: CtlAction) -> Result<()> {
+    match action {
+        CtlAction::Ls { json } => ctl_ls(json),
+        CtlAction::Status { pid, block, json } => ctl_status(pid, block.as_deref(), json),
+        CtlAction::Open {
+            target,
+            focus,
+            page,
+            find,
+            by,
+            pid,
+            block,
+            json,
+        } => {
+            let reader = resolve_reader(pid, block.as_deref(), json)?;
+            let request = ctl::CtlRequest::Open {
+                target: target.clone(),
+                focus,
+                page,
+                find,
+                by,
+            };
+            let response = send_reader(&reader, &request, json)?;
+            let human = format!(
+                "opened {} in reader {}",
+                term_text::sanitize(&target, 120),
+                reader.pid
+            );
+            print_response(&response, json, &human)
+        }
+        CtlAction::Switch {
+            query,
+            pid,
+            block,
+            json,
+        } => {
+            let reader = resolve_reader(pid, block.as_deref(), json)?;
+            let request = ctl::CtlRequest::Switch {
+                query: query.clone(),
+            };
+            let response = send_reader(&reader, &request, json)?;
+            let human = format!(
+                "switched reader {} to {}",
+                reader.pid,
+                term_text::sanitize(&query, 120)
+            );
+            print_response(&response, json, &human)
+        }
+        CtlAction::Close {
+            query,
+            pid,
+            block,
+            json,
+        } => {
+            let reader = resolve_reader(pid, block.as_deref(), json)?;
+            let request = ctl::CtlRequest::Close {
+                query: query.clone(),
+            };
+            let response = send_reader(&reader, &request, json)?;
+            let human = match query {
+                Some(query) => format!(
+                    "closed {} in reader {}",
+                    term_text::sanitize(&query, 120),
+                    reader.pid
+                ),
+                None => format!("closed the active document in reader {}", reader.pid),
+            };
+            print_response(&response, json, &human)
+        }
+        CtlAction::Goto {
+            page,
+            y,
+            doc,
+            pid,
+            block,
+            json,
+        } => {
+            let reader = resolve_reader(pid, block.as_deref(), json)?;
+            let request = ctl::CtlRequest::Goto { page, y, doc };
+            let response = send_reader(&reader, &request, json)?;
+            let human = format!("reader {} moved to page {page}", reader.pid);
+            print_response(&response, json, &human)
+        }
+        CtlAction::Peek {
+            text,
+            png,
+            output,
+            force,
+            pid,
+            block,
+            json,
+        } => {
+            if text == png {
+                return Err(annot_cli::exit_error(
+                    json,
+                    "pass exactly one of --text or --png",
+                ));
+            }
+            let reader = resolve_reader(pid, block.as_deref(), json)?;
+            let mode = if text { "text" } else { "png" };
+            let request = ctl::CtlRequest::Peek {
+                mode: mode.to_string(),
+                out: None,
+            };
+            let response = send_reader(&reader, &request, json)?;
+            let data = response.data.unwrap_or_else(|| serde_json::json!({}));
+            if text {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&data)?);
+                } else {
+                    let body = data
+                        .get("text")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default();
+                    print!("{}", display_text(body, std::io::stdout().is_terminal()));
+                }
+                return Ok(());
+            }
+            let source = data
+                .get("path")
+                .and_then(|value| value.as_str())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    annot_cli::exit_error(json, "the reader did not report a PNG path")
+                })?;
+            let Some(dest) = output else {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&data)?);
+                } else {
+                    println!("{}", source.display());
+                }
+                return Ok(());
+            };
+            let dest = copy_private_file(&source, &dest, force, json)?;
+            if json {
+                let mut payload = data;
+                if let Some(map) = payload.as_object_mut() {
+                    map.insert(
+                        "path".to_string(),
+                        serde_json::json!(dest.to_string_lossy()),
+                    );
+                }
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("{}", dest.display());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn copy_private_file(source: &Path, dest: &Path, force: bool, json: bool) -> Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dest = if dest.is_absolute() {
+        dest.to_path_buf()
+    } else {
+        work_dir().join(dest)
+    };
+    if let Ok(meta) = fs::symlink_metadata(&dest) {
+        if meta.file_type().is_symlink() {
+            return Err(annot_cli::exit_error(
+                json,
+                format!(
+                    "{} is a symlink; refusing to write through it",
+                    dest.display()
+                ),
+            ));
+        }
+        if meta.is_dir() {
+            return Err(annot_cli::exit_error(
+                json,
+                format!("{} is a directory", dest.display()),
+            ));
+        }
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    if force {
+        opts.create(true).truncate(true);
+    } else {
+        opts.create_new(true);
+    }
+    let mut file = opts.open(&dest).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            annot_cli::exit_error(
+                json,
+                format!(
+                    "{} already exists; pass --force to overwrite",
+                    dest.display()
+                ),
+            )
+        } else {
+            annot_cli::exit_error(json, format!("could not write {}: {err}", dest.display()))
+        }
+    })?;
+    let bytes = fs::read(source).map_err(|err| {
+        annot_cli::exit_error(json, format!("could not read {}: {err}", source.display()))
+    })?;
+    file.write_all(&bytes).map_err(|err| {
+        annot_cli::exit_error(json, format!("could not write {}: {err}", dest.display()))
+    })?;
+    let _ = file.sync_all();
+    Ok(dest)
+}
+
+fn ctl_ls(json: bool) -> Result<()> {
+    let readers = annot_cli::existing_run_dir()
+        .map(|dir| ctl::list_live_readers(&dir))
+        .unwrap_or_default();
+    if json {
+        let payload: Vec<serde_json::Value> = readers.iter().map(reader_json).collect();
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+    if readers.is_empty() {
+        eprintln!("no live hoja readers");
+        return Ok(());
+    }
+    for reader in &readers {
+        println!(
+            "{}  {}  {}  {} docs  {}",
+            reader.pid,
+            reader.stack_name,
+            term_text::sanitize(&reader.active_title, 60),
+            reader.doc_count,
+            reader.repo_root
+        );
+    }
+    Ok(())
+}
+
+fn ctl_status(pid: Option<u32>, block: Option<&str>, json: bool) -> Result<()> {
+    let reader = resolve_reader(pid, block, json)?;
+    let response = send_reader(&reader, &ctl::CtlRequest::Status, json)?;
+    let human = format!(
+        "pid {}  stack {}  anchor {}  {} docs  {}",
+        reader.pid,
+        reader.stack_name,
+        reader.anchor_block.as_deref().unwrap_or("-"),
+        reader.doc_count,
+        term_text::sanitize(&reader.active_title, 60)
+    );
+    print_response(&response, json, &human)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hoja-main-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn cli_parses_subcommands_before_positional_sources() {
+        let cli = Cli::try_parse_from(["hoja", "ctl", "ls"]).expect("ctl ls parses");
+        assert!(matches!(cli.command, Some(Commands::Ctl { .. })));
+        assert!(cli.sources.is_empty());
+
+        let cli = Cli::try_parse_from(["hoja", "annot", "ls", "--json"]).expect("annot ls parses");
+        assert!(matches!(cli.command, Some(Commands::Annot { .. })));
+
+        let cli = Cli::try_parse_from(["hoja", "ctl", "peek", "--png", "-o", "out.png", "--force"])
+            .expect("peek parses");
+        assert!(matches!(cli.command, Some(Commands::Ctl { .. })));
+
+        let cli = Cli::try_parse_from(["hoja", "a.pdf", "b.pdf"]).expect("multi source parses");
+        assert!(cli.command.is_none());
+        assert_eq!(cli.sources, vec!["a.pdf".to_string(), "b.pdf".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_private_file_refuses_overwrite_and_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = temp_dir("peek");
+        let source = tmp.join("source.png");
+        fs::write(&source, b"png-bytes").expect("source");
+
+        let dest = tmp.join("out.png");
+        let written = copy_private_file(&source, &dest, false, true).expect("copy");
+        assert_eq!(written, dest);
+        assert_eq!(fs::read(&dest).expect("read dest"), b"png-bytes");
+        let mode = fs::metadata(&dest).expect("dest meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let err = copy_private_file(&source, &dest, false, true).expect_err("no overwrite");
+        assert!(format!("{err:#}").contains("already exists"), "{err:#}");
+        assert_eq!(fs::read(&dest).expect("read dest"), b"png-bytes");
+
+        copy_private_file(&source, &dest, true, true).expect("forced overwrite");
+
+        let link = tmp.join("link.png");
+        std::os::unix::fs::symlink(&dest, &link).expect("symlink");
+        let err = copy_private_file(&source, &link, true, true).expect_err("no symlink write");
+        assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

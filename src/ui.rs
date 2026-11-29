@@ -10,7 +10,7 @@ use crate::kitty::TerminalMetrics;
 use crate::layout::FitMode;
 use crate::modes::{HighlightColor, ToolMode, ViewMode};
 use crate::recolor::InkMode;
-use crate::term_text::{fit_cols, sanitize, sanitize_multiline};
+use crate::term_text::{display_width, fit_cols, sanitize, sanitize_multiline};
 use crate::theme::{Rgb, Theme};
 
 const MIN_FULL_COLS: i32 = 24;
@@ -20,6 +20,8 @@ const CLUSTER_SEP: &str = " · ";
 const ANNOT_CARD_MAX_COLS: usize = 72;
 const NOTE_PLACEHOLDER: &str = "(no note yet - press e to add)";
 const LONG_HINT: &str = "Tab mode · ? help";
+const LONG_HINT_DOCS: &str = "b docs · ? help";
+const LONG_HINT_RAIL: &str = "B rail · ? help";
 const SHORT_HINT: &str = "? help";
 
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +39,15 @@ pub struct StatusModel<'a> {
     pub search: Option<(&'a str, usize, usize)>,
     pub message: Option<&'a str>,
     pub prompt: Option<(&'a str, &'a str)>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StatusExtras {
+    pub doc_pos: Option<(usize, usize, bool)>,
+    pub agent_hidden: bool,
+    pub rail_pinned: bool,
+    pub perf: Option<(u16, u16, &'static str)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,11 +90,22 @@ struct Attempt {
     search: bool,
 }
 
+#[allow(dead_code)]
 pub fn layout_status(m: &StatusModel<'_>, cols: u16) -> Vec<(u16, String, Tone)> {
+    layout_status_ex(m, StatusExtras::default(), cols)
+}
+
+#[allow(dead_code)]
+pub fn layout_status_ex(
+    m: &StatusModel<'_>,
+    ex: StatusExtras,
+    cols: u16,
+) -> Vec<(u16, String, Tone)> {
     if cols == 0 {
         return Vec::new();
     }
     let cols_i = cols as i32;
+    let counter = doc_counter(ex);
 
     if let Some((label, text)) = m.prompt {
         return prompt_layout(label, text, cols);
@@ -105,6 +127,7 @@ pub fn layout_status(m: &StatusModel<'_>, cols: u16) -> Vec<(u16, String, Tone)>
 
     let has_title = !sanitize(m.title, 1).is_empty();
     let has_search = m.search.is_some();
+    let long_hint = long_hint(ex, cols);
 
     let ladder = [
         Attempt {
@@ -173,7 +196,7 @@ pub fn layout_status(m: &StatusModel<'_>, cols: u16) -> Vec<(u16, String, Tone)>
     ];
 
     for attempt in ladder {
-        if let Some(segs) = compose(m, cols_i, attempt) {
+        if let Some(segs) = compose(m, cols_i, attempt, counter.as_deref(), ex, long_hint) {
             return segs;
         }
     }
@@ -195,7 +218,36 @@ pub fn layout_status(m: &StatusModel<'_>, cols: u16) -> Vec<(u16, String, Tone)>
     out
 }
 
-fn compose(m: &StatusModel<'_>, cols: i32, attempt: Attempt) -> Option<Vec<(u16, String, Tone)>> {
+fn doc_counter(ex: StatusExtras) -> Option<String> {
+    match ex.doc_pos {
+        Some((idx, total, unread)) if idx > 0 && total > 1 => {
+            Some(format!("{idx}/{total}{}", if unread { "*" } else { "" }))
+        }
+        _ => None,
+    }
+}
+
+fn long_hint(ex: StatusExtras, cols: u16) -> &'static str {
+    match ex.doc_pos {
+        Some((_, total, _)) if total > 1 => {
+            if cols >= RAIL_SHOW_COLS || (ex.rail_pinned && cols >= RAIL_HIDE_COLS) {
+                LONG_HINT_RAIL
+            } else {
+                LONG_HINT_DOCS
+            }
+        }
+        _ => LONG_HINT,
+    }
+}
+
+fn compose(
+    m: &StatusModel<'_>,
+    cols: i32,
+    attempt: Attempt,
+    counter: Option<&str>,
+    ex: StatusExtras,
+    long_hint: &str,
+) -> Option<Vec<(u16, String, Tone)>> {
     let pill = format!(" {} ", m.tool.badge());
     let pill_len = pill.chars().count() as i32;
 
@@ -219,14 +271,24 @@ fn compose(m: &StatusModel<'_>, cols: i32, attempt: Attempt) -> Option<Vec<(u16,
         if avail < MIN_TITLE_CHARS {
             return None;
         }
-        let title = sanitize(m.title, avail as usize);
+        let label = match counter {
+            Some(counter) => format!("{counter} {}", m.title),
+            None => m.title.to_string(),
+        };
+        let title = fit_cols(&sanitize(&label, avail as usize), avail as usize);
         if title.is_empty() {
             return None;
         }
         out.push((title_col as u16, title, Tone::Muted));
+    } else if let Some(counter) = counter {
+        let counter_col = pill_len + 2;
+        let avail = start - counter_col - 2;
+        if avail >= counter.chars().count() as i32 {
+            out.push((counter_col as u16, counter.to_string(), Tone::Muted));
+        }
     }
 
-    let right_text = build_right(m, attempt.flags, attempt.hint);
+    let right_text = build_right(m, attempt.flags, attempt.hint, ex, long_hint);
     if let Some(right) = right_text {
         let right_len = right.chars().count() as i32;
         let avail = (cols - 1) - (end + 3);
@@ -249,34 +311,58 @@ fn build_center(m: &StatusModel<'_>, zoom: bool, search: bool) -> (Vec<(i32, Str
 
     let page = format!("{}/{}", m.page_1, m.total);
     segs.push((cursor, page.clone(), Tone::Strong));
-    cursor += page.chars().count() as i32;
+    cursor += display_width(&page) as i32;
 
     if zoom {
         let text = format!("{}%", m.zoom_pct);
         segs.push((cursor, CLUSTER_SEP.to_string(), Tone::Muted));
-        cursor += CLUSTER_SEP.chars().count() as i32;
+        cursor += display_width(CLUSTER_SEP) as i32;
         segs.push((cursor, text.clone(), Tone::Muted));
-        cursor += text.chars().count() as i32;
+        cursor += display_width(&text) as i32;
     }
     if search && let Some(text) = search_text(m) {
         segs.push((cursor, CLUSTER_SEP.to_string(), Tone::Muted));
-        cursor += CLUSTER_SEP.chars().count() as i32;
+        cursor += display_width(CLUSTER_SEP) as i32;
         segs.push((cursor, text.clone(), Tone::Strong));
-        cursor += text.chars().count() as i32;
+        cursor += display_width(&text) as i32;
     }
 
     (segs, cursor)
 }
 
-fn build_right(m: &StatusModel<'_>, flags: bool, hint: u8) -> Option<String> {
+fn build_right(
+    m: &StatusModel<'_>,
+    flags: bool,
+    hint: u8,
+    ex: StatusExtras,
+    long_hint: &str,
+) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if flags && let Some(text) = flag_text(m) {
+    if flags && let Some(text) = flag_text_ex(m, ex) {
         parts.push(text);
     }
     if hint >= 2 {
-        parts.push(LONG_HINT.to_string());
+        parts.push(long_hint.to_string());
     } else if hint == 1 {
         parts.push(SHORT_HINT.to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(CLUSTER_SEP))
+    }
+}
+
+fn flag_text_ex(m: &StatusModel<'_>, ex: StatusExtras) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some((fps, ms, tag)) = ex.perf {
+        parts.push(format!("{fps}fps · {ms}ms · {tag}"));
+    }
+    if let Some(base) = flag_text(m) {
+        parts.push(base);
+    }
+    if ex.agent_hidden {
+        parts.push("agent off".to_string());
     }
     if parts.is_empty() {
         None
@@ -322,13 +408,13 @@ fn prompt_layout(label: &str, text: &str, cols: u16) -> Vec<(u16, String, Tone)>
 
     if prefix_len + 1 < cols_usize {
         let budget = cols_usize - prefix_len - 1;
-        let tail = tail_chars(&body, budget);
+        let tail = tail_cells(&body, budget);
         let mut segs = vec![(0u16, prefix, Tone::Pill)];
         segs.push((prefix_len as u16, format!("{tail}_"), Tone::Strong));
         segs
     } else {
         let budget = cols_usize.saturating_sub(1);
-        let tail = tail_chars(&body, budget);
+        let tail = tail_cells(&body, budget);
         vec![(0u16, format!("{tail}_"), Tone::Strong)]
     }
 }
@@ -347,7 +433,7 @@ fn message_layout(m: &StatusModel<'_>, msg: &str, cols: u16) -> Vec<(u16, String
     let mut out = Vec::new();
     let avail = page_start - msg_col - 2;
     if avail > 0 {
-        let text = sanitize(msg, avail as usize);
+        let text = fit_cols(&sanitize(msg, avail as usize), avail as usize);
         if !text.is_empty() {
             out.push((msg_col as u16, text, Tone::Strong));
         }
@@ -356,16 +442,37 @@ fn message_layout(m: &StatusModel<'_>, msg: &str, cols: u16) -> Vec<(u16, String
     out
 }
 
-fn tail_chars(s: &str, n: usize) -> String {
+fn tail_cells(s: &str, max_cols: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
-    let start = chars.len().saturating_sub(n);
+    let mut width = 0usize;
+    let mut start = chars.len();
+    for (index, ch) in chars.iter().enumerate().rev() {
+        let cells = crate::term_text::char_display_width(*ch);
+        if width + cells > max_cols {
+            break;
+        }
+        width += cells;
+        start = index;
+    }
     chars[start..].iter().collect()
 }
 
+#[allow(dead_code)]
 pub fn draw_status_bar(
     out: &mut impl Write,
     metrics: TerminalMetrics,
     m: &StatusModel<'_>,
+    theme: Theme,
+) -> Result<()> {
+    draw_status_bar_ex(out, metrics, m, StatusExtras::default(), theme)
+}
+
+#[allow(dead_code)]
+pub fn draw_status_bar_ex(
+    out: &mut impl Write,
+    metrics: TerminalMetrics,
+    m: &StatusModel<'_>,
+    ex: StatusExtras,
     theme: Theme,
 ) -> Result<()> {
     if metrics.cols == 0 || metrics.rows == 0 {
@@ -383,7 +490,7 @@ pub fn draw_status_bar(
     )?;
     out.write_all(" ".repeat(cols).as_bytes())?;
 
-    for (col, text, tone) in layout_status(m, metrics.cols) {
+    for (col, text, tone) in layout_status_ex(m, ex, metrics.cols) {
         let (bg, fg) = match tone {
             Tone::Muted => (palette.bar_bg, palette.muted),
             Tone::Strong => (palette.bar_bg, palette.strong),
@@ -413,6 +520,8 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Home / End, g / G", "first / last page"),
             ("← / →", "pan when zoomed, else prev/next page"),
             ("Backspace", "jump back"),
+            ("[ / ], H / L", "prev / next doc in stack"),
+            ("b / '", "doc switcher / swap last doc"),
         ],
     ),
     (
@@ -423,6 +532,8 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("m", "toggle auto-crop / full margins"),
             ("p / i", "toggle OKLab theme / paper"),
             ("c", "toggle continuous / single page"),
+            ("x / B", "close doc / toggle wide rail"),
+            ("D", "toggle live FPS / perf HUD"),
         ],
     ),
     (
@@ -431,7 +542,7 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("/", "full-text search"),
             ("n / N", "next / previous search match"),
             ("o", "outline modal"),
-            ("Esc", "clear search or close"),
+            ("Esc", "clear search or close modal (q quits)"),
         ],
     ),
     (
@@ -445,6 +556,7 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("click", "inspect/delete HL or note, or link"),
             ("y / @", "handoff visible viewport"),
             ("t / A", "annotations drawer & Markdown export"),
+            ("v / T", "toggle agent layer / stack annotations"),
             ("? / q", "toggle help / quit"),
         ],
     ),
@@ -456,6 +568,8 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("e", "edit note"),
             ("dd", "delete (u undoes)"),
             ("u", "undo delete"),
+            ("k", "keep agent mark into your notes"),
+            ("a", "filter by author"),
             ("y", "export Markdown"),
             ("/", "filter"),
         ],
@@ -821,6 +935,20 @@ fn fill_row(out: &mut impl Write, row: u16, cols: usize, bg: Rgb) -> Result<()> 
     Ok(())
 }
 
+fn fill_span(out: &mut impl Write, row: u16, col: u16, cols: usize, bg: Rgb) -> Result<()> {
+    if cols == 0 {
+        return Ok(());
+    }
+    execute!(
+        out,
+        MoveTo(col, row),
+        SetBackgroundColor(to_color(bg)),
+        SetForegroundColor(to_color(bg))
+    )?;
+    out.write_all(" ".repeat(cols).as_bytes())?;
+    Ok(())
+}
+
 fn put(out: &mut impl Write, row: u16, col: u16, text: &str, fg: Rgb, bg: Rgb) -> Result<()> {
     if text.is_empty() {
         return Ok(());
@@ -859,11 +987,24 @@ struct CardLine {
     style: CardStyle,
 }
 
+#[allow(dead_code)]
 pub fn draw_annot_card(
     out: &mut impl Write,
     metrics: TerminalMetrics,
     theme: Theme,
     card: &AnnotCard<'_>,
+) -> Result<()> {
+    draw_annot_card_ex(out, metrics, theme, card, None, None)
+}
+
+#[allow(dead_code)]
+pub fn draw_annot_card_ex(
+    out: &mut impl Write,
+    metrics: TerminalMetrics,
+    theme: Theme,
+    card: &AnnotCard<'_>,
+    author: Option<&str>,
+    batch: Option<&str>,
 ) -> Result<()> {
     let cols = metrics.cols as usize;
     let rows_n = metrics.rows as usize;
@@ -898,6 +1039,17 @@ pub fn draw_annot_card(
             card.color_rgb,
         )?;
         let mut meta = format!("p {} · {}", card.page_1, sanitize(card.color_name, 16));
+        if let Some(agent_name) = author {
+            meta.push_str(" · agent ");
+            meta.push_str(&sanitize(agent_name, 24));
+            if let Some(batch) = batch {
+                let batch = sanitize(batch, 16);
+                if !batch.is_empty() {
+                    meta.push_str(" · ");
+                    meta.push_str(&batch);
+                }
+            }
+        }
         if card.read_only {
             meta.push_str(" · read-only");
         }
@@ -914,7 +1066,13 @@ pub fn draw_annot_card(
     if rows_n > 1 {
         let footer_row = metrics.rows - 1;
         fill_row(out, footer_row, cols, bar_bg)?;
-        let footer = if card.read_only {
+        let footer = if author.is_some() {
+            if card.read_only {
+                " y copy · Esc close "
+            } else {
+                " k keep · e edit · d delete · 1-4 color · y copy · Esc close "
+            }
+        } else if card.read_only {
             " y copy · Esc close "
         } else {
             " e edit note · d delete · 1-4 color · y copy · Esc close "
@@ -1035,6 +1193,217 @@ fn wrap_text(s: &str, max_cols: usize, max_lines: usize) -> Vec<String> {
         }
     }
     out
+}
+
+pub const RAIL_SHOW_COLS: u16 = 140;
+pub const RAIL_HIDE_COLS: u16 = 130;
+pub const RAIL_WIDTH_COLS: u16 = 28;
+
+#[allow(dead_code)]
+pub fn effective_rail_cols(cols: u16, pinned: bool, currently_visible: bool) -> u16 {
+    if !pinned {
+        return 0;
+    }
+    if currently_visible {
+        if cols >= RAIL_HIDE_COLS {
+            RAIL_WIDTH_COLS
+        } else {
+            0
+        }
+    } else if cols >= RAIL_SHOW_COLS {
+        RAIL_WIDTH_COLS
+    } else {
+        0
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RailDocItem {
+    pub title: String,
+    pub progress: String,
+    pub badge: String,
+    pub active: bool,
+    pub unseen: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RailOutlineItem {
+    pub title: String,
+    pub depth: usize,
+    pub active: bool,
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_rail(
+    out: &mut impl Write,
+    metrics: TerminalMetrics,
+    theme: Theme,
+    rail_cols: u16,
+    stack_name: &str,
+    docs: &[RailDocItem],
+    outline: &[RailOutlineItem],
+    focused: bool,
+    selected_doc: usize,
+) -> Result<()> {
+    let rows_n = metrics.rows as usize;
+    if rail_cols == 0 || rows_n == 0 {
+        return Ok(());
+    }
+    let canvas_rows = rows_n.saturating_sub(1);
+    let width = rail_cols as usize;
+    let inner = width.saturating_sub(1);
+    if canvas_rows == 0 || inner < 6 {
+        return Ok(());
+    }
+
+    let surface = theme.bg.mix(theme.fg, 0.04);
+    let muted = theme.bg.mix(theme.fg, 0.55);
+    let strong = theme.bg.mix(theme.fg, 0.92);
+    let sel_bg = surface.mix(theme.fg, if focused { 0.14 } else { 0.08 });
+    let divider = theme.bg.mix(theme.fg, if focused { 0.35 } else { 0.16 });
+
+    for row in 0..canvas_rows {
+        fill_span(out, row as u16, 0, width, surface)?;
+        put(out, row as u16, (width - 1) as u16, "│", divider, surface)?;
+    }
+
+    let count = fit_cols(&sanitize(&docs.len().to_string(), 6), 6);
+    let count_len = count.chars().count();
+    let name_avail = inner.saturating_sub(count_len + 2).max(1);
+    let name = fit_cols(&sanitize(stack_name, name_avail).to_uppercase(), name_avail);
+    if !name.is_empty() {
+        put(out, 0, 1, &name, strong, surface)?;
+    }
+    if count_len > 0 && inner > count_len {
+        put(out, 0, (inner - count_len) as u16, &count, muted, surface)?;
+    }
+
+    let body_rows = canvas_rows - 1;
+    let docs_cap = if docs.is_empty() {
+        0
+    } else {
+        ((body_rows * 55) / 100)
+            .max(1)
+            .min(body_rows)
+            .min(docs.len())
+    };
+    let doc_start = if docs.len() > docs_cap {
+        let anchor = docs
+            .iter()
+            .position(|doc| doc.active)
+            .unwrap_or_else(|| selected_doc.min(docs.len() - 1));
+        anchor
+            .saturating_sub(docs_cap / 2)
+            .min(docs.len() - docs_cap)
+    } else {
+        0
+    };
+
+    let mut row = 1usize;
+    for (i, doc) in docs.iter().skip(doc_start).take(docs_cap).enumerate() {
+        let abs = doc_start + i;
+        let selected = doc.active || (focused && abs == selected_doc);
+        let bg = if selected { sel_bg } else { surface };
+        if selected {
+            fill_span(out, row as u16, 0, inner, bg)?;
+        }
+        let (marker, marker_fg) = if doc.active {
+            ("▸", strong)
+        } else if doc.unseen {
+            ("*", muted)
+        } else {
+            (" ", muted)
+        };
+        put(out, row as u16, 1, marker, marker_fg, bg)?;
+
+        let progress = fit_cols(&sanitize(&doc.progress, 10), 10);
+        let badge = fit_cols(&sanitize(&doc.badge, 10), 10);
+        let mut right = progress;
+        if !badge.is_empty() {
+            if !right.is_empty() {
+                right.push_str("  ");
+            }
+            right.push_str(&badge);
+        }
+        let right = fit_cols(&right, inner.saturating_sub(4));
+        let right_len = display_width(&right);
+        let title_col = 3usize;
+        let title_avail = inner.saturating_sub(title_col + right_len + 1);
+        let fg = if doc.active {
+            theme.fg
+        } else if doc.unseen {
+            strong
+        } else {
+            muted
+        };
+        if title_avail >= 2 {
+            let title = fit_cols(&sanitize(&doc.title, title_avail), title_avail);
+            if !title.is_empty() {
+                put(out, row as u16, title_col as u16, &title, fg, bg)?;
+            }
+        }
+        if right_len > 0 && right_len < inner {
+            put(
+                out,
+                row as u16,
+                (inner - right_len) as u16,
+                &right,
+                muted,
+                bg,
+            )?;
+        }
+        row += 1;
+    }
+
+    if row < canvas_rows {
+        let hairline = "─".repeat(inner);
+        put(out, row as u16, 0, &hairline, divider, surface)?;
+        let label = fit_cols(" OUTLINE ", inner);
+        put(out, row as u16, 0, &label, strong, surface)?;
+        row += 1;
+    }
+
+    let outline_rows = canvas_rows.saturating_sub(row);
+    if outline_rows > 0 {
+        if outline.is_empty() {
+            let text = fit_cols(&sanitize("(no outline)", inner - 1), inner - 1);
+            if !text.is_empty() {
+                put(out, row as u16, 1, &text, muted, surface)?;
+            }
+        } else {
+            let anchor = outline.iter().position(|item| item.active).unwrap_or(0);
+            let start = if outline.len() > outline_rows {
+                anchor
+                    .saturating_sub(outline_rows / 2)
+                    .min(outline.len() - outline_rows)
+            } else {
+                0
+            };
+            for (i, item) in outline.iter().skip(start).take(outline_rows).enumerate() {
+                let item_row = (row + i) as u16;
+                let marker = if item.active { "▸" } else { " " };
+                let marker_fg = if item.active { strong } else { muted };
+                put(out, item_row, 1, marker, marker_fg, surface)?;
+                let text_col = 2 + item.depth.min(3);
+                let avail = inner.saturating_sub(text_col + 1);
+                if avail < 2 {
+                    continue;
+                }
+                let text = fit_cols(&sanitize(&item.title, avail), avail);
+                if text.is_empty() {
+                    continue;
+                }
+                let fg = if item.active { theme.fg } else { muted };
+                put(out, item_row, text_col as u16, &text, fg, surface)?;
+            }
+        }
+    }
+
+    execute!(out, ResetColor)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1520,5 +1889,394 @@ mod tests {
             m.prompt = Some(("find", "needle in a haystack"));
             assert_sane(&layout_status(&m, cols), cols);
         }
+    }
+
+    fn csi_moves(rendered: &str) -> Vec<(usize, usize)> {
+        let chars: Vec<char> = rendered.chars().collect();
+        let mut moves = Vec::new();
+        let mut i = 0;
+        while i + 2 < chars.len() {
+            if chars[i] == '\u{1b}' && chars[i + 1] == '[' {
+                let mut j = i + 2;
+                let mut first = String::new();
+                while j < chars.len() && chars[j].is_ascii_digit() {
+                    first.push(chars[j]);
+                    j += 1;
+                }
+                if !first.is_empty() && j < chars.len() && chars[j] == ';' {
+                    let mut k = j + 1;
+                    let mut second = String::new();
+                    while k < chars.len() && chars[k].is_ascii_digit() {
+                        second.push(chars[k]);
+                        k += 1;
+                    }
+                    if !second.is_empty() && k < chars.len() && chars[k] == 'H' {
+                        if let (Ok(row), Ok(col)) =
+                            (first.parse::<usize>(), second.parse::<usize>())
+                        {
+                            moves.push((row, col));
+                        }
+                        i = k;
+                    }
+                }
+            }
+            i += 1;
+        }
+        moves
+    }
+
+    #[test]
+    fn effective_rail_cols_hysteresis_130_140() {
+        assert_eq!(effective_rail_cols(200, false, false), 0);
+        assert_eq!(effective_rail_cols(200, false, true), 0);
+        assert_eq!(effective_rail_cols(135, true, false), 0);
+        assert_eq!(effective_rail_cols(139, true, false), 0);
+        assert_eq!(effective_rail_cols(140, true, false), RAIL_WIDTH_COLS);
+        assert_eq!(effective_rail_cols(200, true, false), RAIL_WIDTH_COLS);
+        assert_eq!(effective_rail_cols(135, true, true), RAIL_WIDTH_COLS);
+        assert_eq!(
+            effective_rail_cols(RAIL_HIDE_COLS, true, true),
+            RAIL_WIDTH_COLS
+        );
+        assert_eq!(effective_rail_cols(129, true, true), 0);
+        assert_eq!(RAIL_HIDE_COLS, 130);
+        assert_eq!(RAIL_SHOW_COLS, 140);
+    }
+
+    #[test]
+    fn status_ex_shows_doc_counter_unread_star_and_agent_off() {
+        let m = defaults("attention.pdf");
+        let ex = StatusExtras {
+            doc_pos: Some((2, 4, true)),
+            agent_hidden: true,
+            rail_pinned: false,
+            perf: Some((120, 4, "shm")),
+        };
+        let segs = layout_status_ex(&m, ex, 160);
+        assert_sane(&segs, 160);
+        let text = flat(&segs);
+        assert!(text.contains("2/4* attention.pdf"), "{text:?}");
+        assert!(text.contains("120fps · 4ms · shm"), "{text:?}");
+        assert!(text.contains("agent off"), "{text:?}");
+        assert!(text.contains("B rail · ? help"), "{text:?}");
+        let right = segs.last().expect("right segment");
+        assert_eq!(right.0 as usize + right.1.chars().count(), 159);
+
+        let plain = flat(&layout_status(&m, 160));
+        assert!(!plain.contains("2/4"), "{plain:?}");
+        assert!(plain.contains("Tab mode · ? help"), "{plain:?}");
+
+        let counted = StatusExtras {
+            doc_pos: Some((1, 3, false)),
+            ..Default::default()
+        };
+        let segs = layout_status_ex(&m, counted, 100);
+        assert_sane(&segs, 100);
+        let text = flat(&segs);
+        assert!(text.contains("1/3 attention.pdf"), "{text:?}");
+        assert!(text.contains("b docs · ? help"), "{text:?}");
+        assert!(!text.contains("agent off"), "{text:?}");
+
+        let pinned = StatusExtras {
+            doc_pos: Some((1, 3, false)),
+            rail_pinned: true,
+            ..Default::default()
+        };
+        assert!(
+            flat(&layout_status_ex(&m, pinned, 135)).contains("B rail · ? help"),
+            "pinned rail should advertise B at 135 cols"
+        );
+
+        let single = StatusExtras {
+            doc_pos: Some((1, 1, true)),
+            ..Default::default()
+        };
+        assert!(!flat(&layout_status_ex(&m, single, 160)).contains("1/1"));
+
+        for cols in [24u16, 30, 40, 60] {
+            assert_sane(&layout_status_ex(&m, ex, cols), cols);
+        }
+    }
+
+    #[test]
+    fn annot_card_ex_shows_agent_header_and_keep_shortcut() {
+        let theme = Theme::default();
+        let metrics = TerminalMetrics {
+            cols: 120,
+            rows: 30,
+            width_px: 1200,
+            height_px: 600,
+            cell_w: 10,
+            cell_h: 20,
+        };
+        let card = AnnotCard {
+            kind_label: "HIGHLIGHT",
+            color_name: "amber",
+            color_rgb: HighlightColor::Amber.rgb(),
+            page_1: 3,
+            quote: "quoted text",
+            note: "draft note",
+            read_only: false,
+        };
+
+        let mut out = Vec::new();
+        draw_annot_card_ex(&mut out, metrics, theme, &card, Some("fx"), Some("b1")).unwrap();
+        let rendered = String::from_utf8_lossy(&out).to_string();
+        assert!(
+            rendered.contains("p 3 · amber · agent fx · b1"),
+            "{rendered:?}"
+        );
+        assert!(
+            rendered.contains("k keep · e edit · d delete · 1-4 color · y copy · Esc close"),
+            "{rendered:?}"
+        );
+        assert!(!rendered.contains("e edit note"), "{rendered:?}");
+
+        let read_only = AnnotCard {
+            read_only: true,
+            ..card
+        };
+        let mut out = Vec::new();
+        draw_annot_card_ex(&mut out, metrics, theme, &read_only, Some("codex"), None).unwrap();
+        let rendered = String::from_utf8_lossy(&out).to_string();
+        assert!(rendered.contains("agent codex"), "{rendered:?}");
+        assert!(rendered.contains("read-only"), "{rendered:?}");
+        assert!(rendered.contains("y copy · Esc close"), "{rendered:?}");
+        assert!(!rendered.contains("k keep"), "{rendered:?}");
+
+        let mut out = Vec::new();
+        draw_annot_card_ex(&mut out, metrics, theme, &card, None, None).unwrap();
+        let rendered = String::from_utf8_lossy(&out).to_string();
+        assert!(rendered.contains("e edit note"), "{rendered:?}");
+        assert!(!rendered.contains("· agent "), "{rendered:?}");
+
+        let mut out = Vec::new();
+        draw_annot_card_ex(
+            &mut out,
+            metrics,
+            theme,
+            &card,
+            Some("\x1b]0;evil\x07fx"),
+            None,
+        )
+        .unwrap();
+        let rendered = String::from_utf8_lossy(&out).to_string();
+        assert!(!rendered.contains("evil"), "{rendered:?}");
+        assert!(!rendered.contains("\u{1b}]0;"), "{rendered:?}");
+    }
+
+    fn painted_max_col(rendered: &str) -> usize {
+        let chars: Vec<char> = rendered.chars().collect();
+        let mut col = 0usize;
+        let mut max_index = 0usize;
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '\u{1b}' && chars.get(i + 1) == Some(&'[') {
+                let mut j = i + 2;
+                let mut first = String::new();
+                while j < chars.len() && chars[j].is_ascii_digit() {
+                    first.push(chars[j]);
+                    j += 1;
+                }
+                let mut second = String::new();
+                if chars.get(j) == Some(&';') {
+                    let mut k = j + 1;
+                    while k < chars.len() && chars[k].is_ascii_digit() {
+                        second.push(chars[k]);
+                        k += 1;
+                    }
+                    j = k;
+                }
+                while j < chars.len() && !(0x40..=0x7e).contains(&(chars[j] as u32)) {
+                    j += 1;
+                }
+                if j >= chars.len() {
+                    break;
+                }
+                if chars[j] == 'H' && !second.is_empty() {
+                    col = second.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                }
+                i = j + 1;
+                continue;
+            }
+            let width = crate::term_text::char_display_width(chars[i]);
+            if width > 0 {
+                max_index = max_index.max(col + width - 1);
+            }
+            col += width;
+            i += 1;
+        }
+        max_index
+    }
+
+    #[test]
+    fn draw_rail_clips_cjk_titles_within_rail_cols() {
+        let theme = Theme::default();
+        let metrics = TerminalMetrics {
+            cols: 160,
+            rows: 24,
+            width_px: 1600,
+            height_px: 480,
+            cell_w: 10,
+            cell_h: 20,
+        };
+        let docs = vec![
+            RailDocItem {
+                title: "日本語のとても長い論文タイトルでこれはあふれるはず".to_string(),
+                progress: "12/128".to_string(),
+                badge: "* fx".to_string(),
+                active: true,
+                unseen: false,
+            },
+            RailDocItem {
+                title: "가나다라마바사아자차카타파하한글제목".to_string(),
+                progress: "새".to_string(),
+                badge: "메모".to_string(),
+                active: false,
+                unseen: true,
+            },
+        ];
+        let outline: Vec<RailOutlineItem> = (0..12)
+            .map(|i| RailOutlineItem {
+                title: format!("第{i}章 とても長いセクション名"),
+                depth: i % 4,
+                active: i == 7,
+            })
+            .collect();
+
+        for focused in [false, true] {
+            let mut out: Vec<u8> = Vec::new();
+            draw_rail(
+                &mut out,
+                metrics,
+                theme,
+                RAIL_WIDTH_COLS,
+                "日本語スタック",
+                &docs,
+                &outline,
+                focused,
+                1,
+            )
+            .unwrap();
+            let rendered = String::from_utf8_lossy(&out).to_string();
+            assert!(rendered.contains('│'), "{rendered:?}");
+            let last_cell = painted_max_col(&rendered);
+            assert!(
+                last_cell < RAIL_WIDTH_COLS as usize,
+                "painted cell {last_cell} crossed the rail divider at {}",
+                RAIL_WIDTH_COLS - 1
+            );
+            assert_eq!(
+                last_cell,
+                RAIL_WIDTH_COLS as usize - 1,
+                "rail should use its full width: {rendered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn draw_rail_stays_within_rail_cols_and_sanitizes() {
+        let theme = Theme::default();
+        let metrics = TerminalMetrics {
+            cols: 160,
+            rows: 32,
+            width_px: 1600,
+            height_px: 640,
+            cell_w: 10,
+            cell_h: 20,
+        };
+        let docs = vec![
+            RailDocItem {
+                title: "\x1b]0;evil\x07attention is all you need".to_string(),
+                progress: "3/15".to_string(),
+                badge: "* fx".to_string(),
+                active: true,
+                unseen: false,
+            },
+            RailDocItem {
+                title: "bert\tpaper".to_string(),
+                progress: "new".to_string(),
+                badge: String::new(),
+                active: false,
+                unseen: true,
+            },
+        ];
+        let outline = vec![
+            RailOutlineItem {
+                title: "\x1b[31mintroduction\x1b[0m".to_string(),
+                depth: 0,
+                active: false,
+            },
+            RailOutlineItem {
+                title: "methods".to_string(),
+                depth: 2,
+                active: true,
+            },
+            RailOutlineItem {
+                title: "日本語の章".to_string(),
+                depth: 9,
+                active: false,
+            },
+        ];
+
+        let mut out: Vec<u8> = Vec::new();
+        draw_rail(
+            &mut out,
+            metrics,
+            theme,
+            RAIL_WIDTH_COLS,
+            "papers",
+            &docs,
+            &outline,
+            true,
+            1,
+        )
+        .unwrap();
+        let rendered = String::from_utf8_lossy(&out).to_string();
+        assert!(!rendered.contains("evil"), "{rendered:?}");
+        assert!(!rendered.contains("\u{1b}]0;"), "{rendered:?}");
+        assert!(!rendered.contains("\u{1b}[31m"), "{rendered:?}");
+        assert!(rendered.contains("PAPERS"), "{rendered:?}");
+        assert!(rendered.contains("attention is"), "{rendered:?}");
+        assert!(rendered.contains("3/15"), "{rendered:?}");
+        assert!(rendered.contains("OUTLINE"), "{rendered:?}");
+        assert!(rendered.contains("introduction"), "{rendered:?}");
+        assert!(rendered.contains('│'), "{rendered:?}");
+
+        let moves = csi_moves(&rendered);
+        assert!(!moves.is_empty(), "rail produced no cursor moves");
+        for (row_1, col_1) in moves {
+            assert!(
+                col_1 <= RAIL_WIDTH_COLS as usize,
+                "rail painted column {col_1}"
+            );
+            assert!(
+                row_1 <= (metrics.rows - 1) as usize,
+                "rail painted row {row_1}"
+            );
+        }
+
+        let mut empty: Vec<u8> = Vec::new();
+        draw_rail(
+            &mut empty,
+            metrics,
+            theme,
+            RAIL_WIDTH_COLS,
+            "",
+            &[],
+            &[],
+            false,
+            0,
+        )
+        .unwrap();
+        let rendered = String::from_utf8_lossy(&empty).to_string();
+        assert!(rendered.contains("(no outline)"), "{rendered:?}");
+
+        let mut zero: Vec<u8> = Vec::new();
+        draw_rail(
+            &mut zero, metrics, theme, 0, "papers", &docs, &outline, false, 0,
+        )
+        .unwrap();
+        assert!(zero.is_empty());
     }
 }

@@ -310,7 +310,7 @@ pub struct RenderKey {
 pub struct PageCache {
     cap: usize,
     max_bytes: usize,
-    entries: VecDeque<(RenderKey, RenderedPage)>,
+    entries: VecDeque<(RenderKey, std::sync::Arc<RenderedPage>)>,
 }
 
 impl Default for PageCache {
@@ -341,14 +341,21 @@ impl PageCache {
         let pos = self.entries.iter().position(|(k, _)| k == key)?;
         let entry = self.entries.remove(pos)?;
         self.entries.push_back(entry);
-        self.entries.back().map(|(_, page)| page)
+        self.entries.back().map(|(_, page)| page.as_ref())
     }
 
     pub fn peek(&self, key: &RenderKey) -> Option<&RenderedPage> {
         self.entries
             .iter()
             .find(|(k, _)| k == key)
-            .map(|(_, page)| page)
+            .map(|(_, page)| page.as_ref())
+    }
+
+    pub fn peek_arc(&self, key: &RenderKey) -> Option<std::sync::Arc<RenderedPage>> {
+        self.entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, page)| std::sync::Arc::clone(page))
     }
 
     pub fn contains(&self, key: &RenderKey) -> bool {
@@ -375,13 +382,12 @@ impl PageCache {
         if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
             self.entries.remove(pos);
         }
-        self.entries.push_back((key, page));
+        self.entries.push_back((key, std::sync::Arc::new(page)));
 
         while self.entries.len() > self.cap || self.total_bytes() > self.max_bytes {
-            let evict = self
-                .entries
-                .iter()
-                .position(|(k, _)| *k != key && !pinned.contains(&k.page));
+            let evict = self.entries.iter().position(|(k, _)| {
+                *k != key && !(k.doc_gen == key.doc_gen && pinned.contains(&k.page))
+            });
             match evict {
                 Some(pos) => {
                     self.entries.remove(pos);
@@ -487,6 +493,43 @@ pub struct Overlay {
     pub border_px: u32,
     pub badge_px: u32,
 }
+
+/// An [Overlay] plus decoration tuned per annotation kind.
+///
+/// Keeping the underline and badge style out of [Overlay] leaves existing
+/// callers untouched while annotation rendering migrates to the styled path.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StyledOverlay {
+    pub base: Overlay,
+    pub underline_px: u32,
+    pub dashed: bool,
+    pub hollow_badge: bool,
+}
+
+#[allow(dead_code)]
+impl StyledOverlay {
+    pub fn plain(base: Overlay) -> Self {
+        Self {
+            base,
+            underline_px: 0,
+            dashed: false,
+            hollow_badge: false,
+        }
+    }
+}
+
+impl From<Overlay> for StyledOverlay {
+    fn from(base: Overlay) -> Self {
+        Self::plain(base)
+    }
+}
+
+const UNDERLINE_MIN_PX: u32 = 2;
+const UNDERLINE_MAX_PX: u32 = 4;
+const DASH_ON_PX: i64 = 6;
+const DASH_PERIOD_PX: i64 = 9;
+const BADGE_RING_PX: i64 = 2;
 
 #[allow(clippy::too_many_arguments)]
 pub fn blend_rect(
@@ -623,6 +666,79 @@ fn draw_badge(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_hollow_badge(
+    buf: &mut [u8],
+    view_w: u32,
+    view_h: u32,
+    x: i64,
+    y: i64,
+    size: i64,
+    color: Rgb,
+) {
+    if size <= 0 || view_w == 0 || view_h == 0 {
+        return;
+    }
+    let ring = BADGE_RING_PX.min((size + 1) / 2).max(1);
+    let x_start = x.max(0);
+    let y_start = y.max(0);
+    let x_end = x.saturating_add(size).min(view_w as i64);
+    let y_end = y.saturating_add(size).min(view_h as i64);
+
+    for yy in y_start..y_end {
+        let row = (yy as usize) * (view_w as usize) * 4;
+        let dy = yy - y;
+        let on_h = dy < ring || dy >= size - ring;
+        for xx in x_start..x_end {
+            let dx = xx - x;
+            if !(on_h || dx < ring || dx >= size - ring) {
+                continue;
+            }
+            let idx = row + (xx as usize) * 4;
+            buf[idx] = color.r;
+            buf[idx + 1] = color.g;
+            buf[idx + 2] = color.b;
+            buf[idx + 3] = 255;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_underline(
+    buf: &mut [u8],
+    view_w: u32,
+    view_h: u32,
+    x0: i64,
+    x1: i64,
+    y0: i64,
+    height: i64,
+    color: Rgb,
+    dashed: bool,
+) {
+    if height <= 0 || view_w == 0 || view_h == 0 || x1 <= x0 {
+        return;
+    }
+    let cx0 = x0.max(0);
+    let cx1 = x1.min(view_w as i64);
+    let cy0 = y0.max(0);
+    let cy1 = y0.saturating_add(height).min(view_h as i64);
+
+    for y in cy0..cy1 {
+        let row = (y as usize) * (view_w as usize) * 4;
+        for x in cx0..cx1 {
+            if dashed && (x - x0) % DASH_PERIOD_PX >= DASH_ON_PX {
+                continue;
+            }
+            let idx = row + (x as usize) * 4;
+            buf[idx] = color.r;
+            buf[idx + 1] = color.g;
+            buf[idx + 2] = color.b;
+            buf[idx + 3] = 255;
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
 pub fn composite_viewport<'a>(
     buf: &mut Vec<u8>,
     view_w: u32,
@@ -634,6 +750,26 @@ pub fn composite_viewport<'a>(
     crop_for: &dyn Fn(usize) -> CropBox,
     colors: StripColors,
     overlays: &[Overlay],
+) {
+    let styled: Vec<StyledOverlay> = overlays.iter().copied().map(StyledOverlay::from).collect();
+    composite_viewport_styled(
+        buf, view_w, view_h, layout, doc_y, scroll_x, page_px, crop_for, colors, &styled,
+    );
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub fn composite_viewport_styled<'a>(
+    buf: &mut Vec<u8>,
+    view_w: u32,
+    view_h: u32,
+    layout: &StripLayout,
+    doc_y: u64,
+    scroll_x: u32,
+    page_px: &dyn Fn(usize) -> Option<&'a RenderedPage>,
+    crop_for: &dyn Fn(usize) -> CropBox,
+    colors: StripColors,
+    overlays: &[StyledOverlay],
 ) {
     let len = (view_w as usize) * (view_h as usize) * 4;
     buf.clear();
@@ -680,7 +816,9 @@ pub fn composite_viewport<'a>(
     }
 
     for overlay in overlays {
-        let Some(si) = layout.slot_for_page(overlay.page) else {
+        let base = overlay.base;
+        let crop = crop_for(base.page);
+        let Some(si) = layout.slot_for_page(base.page) else {
             continue;
         };
         if !visible.contains(&si) {
@@ -691,17 +829,14 @@ pub fn composite_viewport<'a>(
         };
         let dst_x = layout.strip_x(si) as i64 - scroll_x as i64;
         let dst_y = slot.y as i64 - doc_y as i64 + y_off as i64;
-        let (rx0, ry0, rx1, ry1) =
-            overlay
-                .rect
-                .to_cropped_px(crop_for(overlay.page), slot.w, slot.h);
+        let (rx0, ry0, rx1, ry1) = base.rect.to_cropped_px(crop, slot.w, slot.h);
         let x0 = dst_x.saturating_add(rx0);
         let y0 = dst_y.saturating_add(ry0);
         let x1 = dst_x.saturating_add(rx1);
         let y1 = dst_y.saturating_add(ry1);
-        let is_point = overlay.rect.is_point();
+        let is_point = base.rect.is_point();
 
-        if !is_point && (overlay.fill_pct > 0 || overlay.border_px > 0) {
+        if !is_point && (base.fill_pct > 0 || base.border_px > 0) {
             blend_rect(
                 buf,
                 view_w,
@@ -710,30 +845,51 @@ pub fn composite_viewport<'a>(
                 y0,
                 x1,
                 y1,
-                overlay.color,
-                overlay.fill_pct,
-                overlay.border_px,
+                base.color,
+                base.fill_pct,
+                base.border_px,
             );
         }
 
-        if overlay.badge_px > 0 {
-            let (bx, by, size) = badge_px_rect(
-                overlay.rect,
-                crop_for(overlay.page),
-                slot.w,
-                slot.h,
-                overlay.badge_px,
-            );
-            draw_badge(
+        if !is_point && overlay.underline_px > 0 {
+            let height = overlay
+                .underline_px
+                .clamp(UNDERLINE_MIN_PX, UNDERLINE_MAX_PX) as i64;
+            let page_y0 = dst_y;
+            let page_y1 = dst_y.saturating_add(slot.h as i64);
+            let last_y = page_y1.saturating_sub(height).max(page_y0);
+            let uy0 = (y1 + 1).clamp(page_y0, last_y);
+            draw_underline(
                 buf,
                 view_w,
                 view_h,
-                dst_x.saturating_add(bx),
-                dst_y.saturating_add(by),
-                size,
-                overlay.color,
-                colors.badge_edge,
+                x0,
+                x1,
+                uy0,
+                height,
+                base.color.mix(colors.badge_edge, 0.15),
+                overlay.dashed,
             );
+        }
+
+        if base.badge_px > 0 {
+            let (bx, by, size) = badge_px_rect(base.rect, crop, slot.w, slot.h, base.badge_px);
+            let badge_x = dst_x.saturating_add(bx);
+            let badge_y = dst_y.saturating_add(by);
+            if overlay.hollow_badge {
+                draw_hollow_badge(buf, view_w, view_h, badge_x, badge_y, size, base.color);
+            } else {
+                draw_badge(
+                    buf,
+                    view_w,
+                    view_h,
+                    badge_x,
+                    badge_y,
+                    size,
+                    base.color,
+                    colors.badge_edge,
+                );
+            }
         }
     }
 }
@@ -1507,6 +1663,157 @@ mod tests {
         assert!(!roomy.can_insert_without_evicting(100, &[0, 1, 2, 3, 4]));
     }
 
+    fn styled_overlay(rect: NormRect) -> StyledOverlay {
+        StyledOverlay {
+            base: Overlay {
+                page: 0,
+                rect,
+                color: Rgb::new(255, 0, 0),
+                fill_pct: 100,
+                border_px: 0,
+                badge_px: 0,
+            },
+            underline_px: 2,
+            dashed: false,
+            hollow_badge: false,
+        }
+    }
+
+    fn composite_styled(overlay: StyledOverlay, buf: &mut Vec<u8>) {
+        let layout = layout_with_measured(&[(400, 600)], 0, 400, 600);
+        let page = solid_page(400, 600, [10, 20, 30]);
+        let lookup = |_: usize| -> Option<&RenderedPage> { Some(&page) };
+        let crop = |_: usize| CropBox::full();
+        composite_viewport_styled(
+            buf,
+            400,
+            600,
+            &layout,
+            0,
+            0,
+            &lookup,
+            &crop,
+            colors(),
+            &[overlay],
+        );
+    }
+
+    #[test]
+    fn underline_solid_draws_below_text_rect_without_touching_text() {
+        let rect = NormRect {
+            x0: 0.25,
+            y0: 0.25,
+            x1: 0.75,
+            y1: 0.5,
+        };
+        let (rx0, ry0, rx1, ry1) = rect.to_cropped_px(CropBox::full(), 400, 600);
+        assert_eq!((rx0, ry0, rx1, ry1), (100, 150, 300, 300));
+
+        let overlay = styled_overlay(rect);
+        let mut buf = Vec::new();
+        composite_styled(overlay, &mut buf);
+
+        let red = [255, 0, 0, 255];
+        let paper = [10, 20, 30, 255];
+        let underline = Rgb::new(255, 0, 0).mix(colors().badge_edge, 0.15);
+        let line = [underline.r, underline.g, underline.b, 255];
+        assert_ne!(line, red, "underline color differs from the fill");
+
+        assert_eq!(px(&buf, 400, 150, 149), paper, "above the text rect");
+        assert_eq!(px(&buf, 400, 150, 150), red, "first text row");
+        assert_eq!(px(&buf, 400, 150, 299), red, "last text row untouched");
+        assert_eq!(px(&buf, 400, 150, 300), paper, "gap before the underline");
+        assert_eq!(px(&buf, 400, 150, 301), line, "first underline row");
+        assert_eq!(px(&buf, 400, 150, 302), line, "second underline row");
+        assert_eq!(px(&buf, 400, 150, 303), paper, "underline height is 2px");
+        assert_eq!(px(&buf, 400, 99, 301), paper, "left of the underline");
+        assert_eq!(px(&buf, 400, 100, 301), line);
+        assert_eq!(px(&buf, 400, 299, 301), line);
+        assert_eq!(px(&buf, 400, 300, 301), paper, "right of the underline");
+    }
+
+    #[test]
+    fn underline_dashed_alternates_6_on_3_off() {
+        let rect = NormRect {
+            x0: 0.25,
+            y0: 0.25,
+            x1: 0.75,
+            y1: 0.5,
+        };
+        let overlay = StyledOverlay {
+            underline_px: 3,
+            dashed: true,
+            ..styled_overlay(rect)
+        };
+        let mut buf = Vec::new();
+        composite_styled(overlay, &mut buf);
+
+        let paper = [10, 20, 30, 255];
+        let underline = Rgb::new(255, 0, 0).mix(colors().badge_edge, 0.15);
+        let line = [underline.r, underline.g, underline.b, 255];
+
+        for x in 100..=117u32 {
+            let expected = if (x - 100) % 9 < 6 { line } else { paper };
+            assert_eq!(px(&buf, 400, x, 301), expected, "dash pixel at x={x}");
+            assert_eq!(px(&buf, 400, x, 303), expected, "dash rows share x={x}");
+        }
+        assert_eq!(px(&buf, 400, 105, 301), line, "6th dash pixel on");
+        assert_eq!(px(&buf, 400, 106, 301), paper, "7th dash pixel off");
+        assert_eq!(px(&buf, 400, 108, 301), paper, "9th dash pixel off");
+        assert_eq!(px(&buf, 400, 109, 301), line, "pattern restarts at 9");
+        assert_eq!(
+            px(&buf, 400, 400 - 1, 301),
+            paper,
+            "underline ends at rect x1"
+        );
+    }
+
+    #[test]
+    fn hollow_badge_draws_ring_with_transparent_center() {
+        let rect = NormRect {
+            x0: 0.25,
+            y0: 0.25,
+            x1: 0.75,
+            y1: 0.5,
+        };
+        let overlay = StyledOverlay {
+            base: Overlay {
+                fill_pct: 0,
+                badge_px: 8,
+                ..styled_overlay(rect).base
+            },
+            hollow_badge: true,
+            ..styled_overlay(rect)
+        };
+        let mut buf = Vec::new();
+        composite_styled(overlay, &mut buf);
+
+        let (bx, by, size) = badge_px_rect(rect, CropBox::full(), 400, 600, 8);
+        assert_eq!((bx, by, size), (300, 150, 8));
+        let bx = bx as u32;
+        let by = by as u32;
+        let size = size as u32;
+
+        let red = [255, 0, 0, 255];
+        let paper = [10, 20, 30, 255];
+
+        assert_eq!(px(&buf, 400, bx, by), red, "top-left ring corner");
+        assert_eq!(px(&buf, 400, bx + size - 1, by), red, "top-right ring");
+        assert_eq!(px(&buf, 400, bx, by + size - 1), red, "bottom-left ring");
+        assert_eq!(
+            px(&buf, 400, bx + size - 1, by + size - 1),
+            red,
+            "bottom-right ring"
+        );
+        assert_eq!(px(&buf, 400, bx + 3, by + 3), paper, "hollow center");
+        assert_eq!(px(&buf, 400, bx + 4, by + 4), paper, "hollow center");
+        assert_eq!(px(&buf, 400, bx + 5, by + 5), paper, "hollow center");
+        assert_eq!(px(&buf, 400, bx, by + 4), red, "left ring edge");
+        assert_eq!(px(&buf, 400, bx + size - 1, by + 4), red, "right ring edge");
+        assert_eq!(px(&buf, 400, bx + size, by + 4), paper, "outside the badge");
+        assert_eq!(px(&buf, 400, bx + 3, by - 1), paper, "above the badge");
+    }
+
     #[test]
     fn strip_colors_follow_ink_mode() {
         let theme = Theme {
@@ -1525,5 +1832,32 @@ mod tests {
         assert_eq!(paper.strip, theme.bg.mix(theme.fg, 0.12));
         assert_eq!(paper.line, theme.bg.mix(theme.fg, 0.28));
         assert_eq!(paper.badge_edge, Rgb::new(0x18, 0x18, 0x1b));
+    }
+
+    #[test]
+    fn cache_evicts_other_docs_same_page_number() {
+        let mut cache = PageCache::new(5, 192 * 1024 * 1024);
+        for doc_gen in 1..=22u32 {
+            let key = RenderKey {
+                page: 0,
+                view_w: 1200,
+                view_h: 720,
+                fit: FitMode::Width,
+                zoom_milli: 1000,
+                crop: CropBox::full(),
+                ink: InkMode::Theme,
+                bg: Rgb::new(0x1e, 0x1e, 0x2e),
+                fg: Rgb::new(0xcd, 0xd6, 0xf4),
+                doc_gen,
+            };
+            let page = RenderedPage {
+                width: 100,
+                height: 100,
+                rgba: vec![0u8; 100 * 100 * 4],
+                image_rects: Vec::new(),
+            };
+            cache.insert(key, page, &[0]);
+        }
+        assert_eq!(cache.len(), 5, "page 0 of other docs must be evicted");
     }
 }

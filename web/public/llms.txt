@@ -1,6 +1,6 @@
 # hoja
 
-> Theme-aware terminal PDF, paper, and LaTeX reader for Ghostty and Rex. Pixel-exact pages over the Kitty Graphics Protocol, continuous vertical scroll, 64^3 OKLab ink transfer with dark-slide preservation, per-page auto-crop, local highlights and notes, and 2x equation handoff over OSC 52.
+> Theme-aware terminal PDF, paper, and LaTeX reader for Ghostty and Rex. Pixel-exact pages over the Kitty Graphics Protocol, continuous vertical scroll, 64^3 OKLab ink transfer with dark-slide preservation, per-page auto-crop, layered human and agent annotations, a per-repo document stack, a control socket for agents (`hoja ctl`), and 2x equation handoff over OSC 52.
 
 - Canonical URL: https://hoja.crafter.run
 - About & FAQ: https://hoja.crafter.run/about
@@ -14,17 +14,43 @@
 ## What hoja does
 
 1. **Any PDF, arXiv paper, or LaTeX source over Kitty Graphics:** Opens any local PDF, remote `http(s)` PDF URL validated by its `%PDF-` header and capped at 512 MiB, password-protected PDF (`--password` or `HOJA_PDF_PASSWORD`), arXiv ID or URL, `.tex` file, and `.md` file with LaTeX. Renders through `pdfium-render` (Apache/BSD, MIT-compatible) instead of converting math into broken terminal text.
-2. **Continuous vertical scroll:** Scrolls the whole document as one stream with visible page dividers by default; `c` toggles single-page mode. `space` / `PageDown` jump to the next page top, `shift+space` / `PageUp` / `shift+tab` return to the current page top and then the previous page, `d` / `u` move by half a viewport, `+` or `=` / `-` / `0` zoom in, out, and reset around the viewport center, `/` then `n` / `N` searches with pixel highlights (`Esc` clears), and `o` opens the outline. `Esc` quits when no search is active, and `Ctrl+C` and `q` also quit.
+2. **Continuous vertical scroll:** Scrolls the whole document as one stream with visible page dividers by default; `c` toggles single-page mode. `space` / `PageDown` jump to the next page top, `shift+space` / `PageUp` / `shift+tab` return to the current page top and then the previous page, `d` / `u` move by half a viewport, `+` or `=` / `-` / `0` zoom in, out, and reset around the viewport center, `/` then `n` / `N` searches with pixel highlights (`Esc` clears), and `o` opens the outline. `Esc` clears search or closes a modal and never quits; `q` and `Ctrl+C` quit.
 3. **OKLab perceptual theme recoloring:** Reads terminal `bg` and `fg` via OSC 10/11 and maps paper lightness to `bg` and neutral ink to `fg` through a 64^3 OKLab LUT (`src/recolor.rs`). Vector diagram hue is preserved instead of inverting red to cyan, embedded raster photos under 75% of page area are masked, and dark, chromatic, or busy pages are detected and kept uncropped and unrecolored. Per-page-size auto-crop strips publication whitespace, including single-page vertical arXiv margin stamps.
-4. **Highlights, notes, and 2x pixel agent handoff:** `Tab` cycles the `SNIP`, `HL`, and `NOTE` tool modes, `s`, `h`, and `a` select them directly, and `1` to `4` pick highlight colors (`amber`, `mint`, `sky`, `rose`). `SNIP` saves a crisp 2x `region.png` with `selection.md` and `meta.json` under `~/.cache/hoja/handoff/`, and `y` / `@` hands off the visible portion of the center page with the full-page width capped at 3600 px, copying the path via OSC 52 + `pbcopy`. Highlights and notes persist as local JSON. `t` / `A` opens the annotations drawer, where `y` exports Markdown: exports up to 32 KiB copy the Markdown itself, larger exports copy the exported file path. `?` opens the help overlay.
-5. **Live `.md` and `.tex` watch:** Compiles Markdown with `$...$`/`$$...$$` via `typst` (`cmarker` + `mitex`, ~100 ms warm) and `.tex` via `tectonic` with `--watch` without losing scroll position.
+4. **Layered human and agent annotations:** `Tab` cycles the `SNIP`, `HL`, and `NOTE` tool modes, `s`, `h`, and `a` select them directly, and `1` to `4` pick highlight colors (`amber`, `mint`, `sky`, `rose`). Highlights, underlines, and notes persist as local JSON, one file per document and per layer: `<hash>.json` is the human layer and `<hash>.<agent>.json` is an agent layer, so `hoja annot` can never overwrite human marks. Human marks render solid; agent marks render with dashed underlines and hollow badges. `v` toggles agent layer visibility, `T` shows annotations across the whole stack, and in the drawer `a` filters by author and `k` promotes an agent mark into your notes.
+5. **Multi-document stack per repo:** Each repo gets a stack of open papers. `b` opens the switcher (and a new document), `'` jumps to the last doc, `[` / `]` walk the stack, `x` closes the current doc, and `B` toggles the wide rail at 140 columns. `hoja ctl` drives the running reader from any pane without stealing focus.
+6. **2x pixel agent handoff:** `SNIP` saves a crisp 2x `region.png` with `selection.md` and `meta.json` under `~/.cache/hoja/handoff/`, and `y` / `@` hands off the visible portion of the center page with the full-page width capped at 3600 px, copying the path via OSC 52 + `pbcopy`. `t` / `A` opens the annotations drawer, where `y` exports Markdown: exports up to 32 KiB copy the Markdown itself, larger exports copy the exported file path. `?` opens the help overlay.
+7. **Live `.md` and `.tex` watch:** Compiles Markdown with `$...$`/`$$...$$` via `typst` (`cmarker` + `mitex`, ~100 ms warm) and `.tex` via `tectonic` with `--watch` without losing scroll position.
+
+## Agent CLI
+
+```sh
+hoja 1706.03762 --text -p 4
+hoja 1706.03762 --png -p 4 -o /tmp/page4.png --width 1800
+
+hoja annot ls paper.pdf --json
+hoja annot add paper.pdf --by fx -p 1 --match "self-attention" --color amber
+hoja annot apply paper.pdf - --by fx --batch study-1   # atomic JSON batch on stdin
+hoja annot clear paper.pdf --by agent                  # agent layers only
+
+hoja ctl ls --json
+hoja ctl open ./related-paper.pdf
+hoja ctl switch 2
+hoja ctl goto --page 7
+hoja ctl peek --text
+
+hoja skills list
+hoja skills get core --full
+```
+
+Exit `3` means `no_match` or `no_live_reader`, exit `4` means `ambiguous` (retry with `--occurrence K`). Skill content is embedded in the binary, so `hoja skills get core`, `annotate`, and `rex` always match the installed version.
 
 ## Storage
 
-- macOS cache: `~/Library/Caches/hoja` (`libpdfium`, downloaded PDFs, handoff bundles)
-- Linux cache: `~/.cache/hoja` (`libpdfium`, downloaded PDFs, handoff bundles)
+- macOS cache: `~/Library/Caches/hoja` (`libpdfium`, downloaded PDFs, compiled sources, stacks, control sockets, handoff bundles)
+- Linux cache: `~/.cache/hoja`
 - macOS annotations: `~/Library/Application Support/hoja/annotations/`
 - Linux annotations: `~/.local/share/hoja/annotations/`
+- Layer files: `<hash>.json` (human), `<hash>.<agent>.json` (agent layer), `<hash>.md` (export)
 
 ## Install
 
@@ -43,11 +69,4 @@ hoja 1706.03762 # open an arXiv paper directly in your terminal theme
 hoja notes.md --watch # live-compile Markdown with LaTeX math
 hoja paper.tex --watch # live-compile LaTeX via tectonic
 hoja rex install # install Rex Cmd+Shift+P palette actions
-```
-
-## Non-interactive CLI for AI agents
-
-```sh
-hoja 1706.03762 --text -p 4
-hoja 1706.03762 --png -p 4 -o /tmp/page4.png --width 1800
 ```
