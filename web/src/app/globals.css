@@ -908,6 +908,56 @@ body {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);
 }
 
+.install-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0.75rem;
+  min-height: 36px;
+  border-bottom: 1px solid var(--rule-subtle);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.install-tab-btn {
+  position: relative;
+  height: 36px;
+  padding: 0 0.6rem;
+  border: 0;
+  background: transparent;
+  color: var(--terminal-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: color var(--d-hover) var(--ease-out);
+}
+
+.install-tab-btn:hover {
+  color: var(--fg);
+}
+
+.install-tab-btn.active {
+  color: var(--fg);
+}
+
+.install-tab-btn.active::after {
+  content: "";
+  position: absolute;
+  left: 0.45rem;
+  right: 0.45rem;
+  bottom: 0;
+  height: 1.5px;
+  background: var(--accent);
+}
+
+.install-tabs-meta {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.06em;
+  color: var(--terminal-subtle);
+}
+
 .install-row-btn {
   width: 100%;
   min-height: 44px;
