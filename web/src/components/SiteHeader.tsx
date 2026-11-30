@@ -1,12 +1,11 @@
 "use client";
 
+import { GITHUB_URL } from "@/lib/site-copy";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { HojaMark } from "./HojaMark";
 import { ThemeToggle } from "./ThemeToggle";
-
-const GITHUB_URL = "https://github.com/crafter-station/hoja";
 
 type LenisScroll = { scrollTo: (target: number) => void };
 
@@ -22,6 +21,7 @@ function scrollToTop() {
 export function SiteHeader({ chapterSlot }: { chapterSlot?: ReactNode }) {
   const pathname = usePathname();
   const isHome = pathname === "/";
+  const isDocs = pathname === "/docs" || pathname.startsWith("/docs/");
 
   const brand = (
     <>
@@ -60,9 +60,16 @@ export function SiteHeader({ chapterSlot }: { chapterSlot?: ReactNode }) {
           <Link
             className="site-nav-link"
             href="/docs"
-            aria-current={pathname === "/docs" ? "page" : undefined}
+            aria-current={isDocs ? "page" : undefined}
           >
             Docs
+          </Link>
+          <Link
+            className="site-nav-link"
+            href="/compare"
+            aria-current={pathname === "/compare" ? "page" : undefined}
+          >
+            Compare
           </Link>
           <Link
             className="site-nav-link"

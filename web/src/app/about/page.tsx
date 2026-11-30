@@ -1,76 +1,85 @@
+import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
-import { ENTITY_IDS, SITE_URL } from "@/lib/site-copy";
-import type { Metadata } from "next";
+import { buildPageMetadata } from "@/lib/seo";
+import { ENTITY_IDS, SITE_URL, VERSION } from "@/lib/site-copy";
 import Link from "next/link";
 
 const FAQS = [
   {
     q: "What is hoja?",
-    a: "hoja is an open-source Rust terminal reader for any PDF (books, docs, slides, or arXiv papers), web articles, EPUB books, Markdown with LaTeX math, Typst files, and TeX files. It renders pixel-exact pages over the Kitty Graphics Protocol with continuous vertical scrolling inside Ghostty and Rex.",
+    a: "hoja is an MIT-licensed Rust terminal reading desk for PDFs, arXiv papers, web articles, EPUB books, Typst files, LaTeX, and Markdown math, built so you and your coding agent read and annotate the same document side by side in Ghostty and Rex.",
+  },
+  {
+    q: "Does hoja work with Claude Code, Codex, and fx?",
+    a: "Yes. Run npx skills add crafter-station/hoja once and Claude Code, Codex, or fx gets the hoja skill backed by embedded binary playbooks (hoja skills get core, annotate, and rex) to peek at your open page, search every open paper, push citations without stealing focus, and write isolated annotations.",
+  },
+  {
+    q: "How does hoja compare to tdf, fancy-cat, or zathura?",
+    a: "hoja uses pdfium-render (Apache/BSD) instead of AGPL-3.0 MuPDF so the binary stays MIT-licensed, adds 64^3 OKLab color-preserving dark mode, multi-format inputs (web articles, EPUB, Typst, LaTeX, Markdown), ; link hints, cross-stack search, and a live coding-agent control plane. zathura still wins on Linux X11/Wayland without a Kitty-graphics terminal, and macOS Preview wins for PDF form filling and digital signatures.",
+  },
+  {
+    q: "Which terminals are supported, and what about Kitty or WezTerm?",
+    a: "hoja is built and tested on Ghostty and Rex on macOS and Linux (with automatic tmux passthrough wrapping). Other terminals implementing the Kitty Graphics Protocol and OSC 10/11 theme queries such as Kitty or WezTerm are not CI-tested yet; run hoja doctor inside your terminal pane to verify graphics and theme detection. macOS Terminal.app is not supported.",
   },
   {
     q: "Can hoja open any PDF?",
-    a: "Yes. hoja opens any local PDF, remote http(s) PDF URLs validated by their %PDF- header and capped at 512 MiB per download, and password-protected PDFs via --password or HOJA_PDF_PASSWORD. Mixed page sizes and full-bleed covers keep their exact geometry, and dark slide decks are left untouched by OKLab recoloring. arXiv IDs, .md files with LaTeX, and .tex files open through the same viewer.",
+    a: "Yes. hoja opens local PDFs, remote http(s) PDF URLs validated by their %PDF- header and capped at 512 MiB, and password-protected PDFs via --password or HOJA_PDF_PASSWORD. Mixed page sizes keep their exact geometry, and dark slide decks are skipped by OKLab recoloring.",
   },
   {
     q: "Does hoja support highlights, notes, and continuous scrolling?",
-    a: "Yes. hoja scrolls continuously by default with visible page dividers, and c toggles single-page mode. Tab cycles the SNIP, HL, and NOTE tool modes, s, h, and a select them directly, and 1 to 4 pick highlight colors. Highlights and notes persist as local JSON, one file per document and per layer. t or A opens the annotations drawer, where y exports Markdown to a file beside the layer JSON: exports up to 32 KiB are copied to the clipboard directly, and larger exports copy the exported file path. Esc clears a search or closes a modal and never quits; q and Ctrl+C quit.",
+    a: "Yes. hoja scrolls continuously by default with visible page dividers, and c toggles single-page mode. Tab cycles SNIP, HL, and NOTE modes, s, h, and a select them directly, and 1 to 4 pick highlight colors. Highlights and notes persist as local JSON, one file per document and per layer. t or A opens the annotations drawer, where y exports Markdown beside the layer JSON. Esc clears a search or closes a modal and never quits; q and Ctrl+C quit.",
   },
   {
     q: "What can hoja open besides PDFs?",
-    a: "Web articles (hoja https://example.com/post), EPUB books (hoja book.epub), Typst files (hoja notes.typ --watch), Markdown with LaTeX math, TeX files, arXiv IDs, and remote PDF URLs all open in the same reader. Articles convert from HTML to Markdown with defuddle when it is installed, or with a built-in pure-Rust extractor, and compile through sandboxed Typst with --root and raw-typst disabled. EPUB books are unpacked in memory with zip-bomb, zip-slip, XML entity, and DRM guards before they render. Both need typst on PATH.",
+    a: "Web articles (hoja https://example.com/post), EPUB books (hoja book.epub), Typst files (hoja notes.typ --watch), Markdown with LaTeX math, TeX files, arXiv IDs, and remote PDF URLs all open in the same reader. Articles convert from HTML to Markdown with defuddle when installed (or a built-in pure-Rust extractor) and compile through sandboxed Typst with --root and raw-typst disabled. EPUB books unpack in memory with zip-bomb, zip-slip, XML entity, and DRM guards.",
   },
   {
     q: "How do link hints and citation browsing work?",
-    a: "Press the semicolon in reading mode and hoja labels every visible link, plus plain-text arXiv:YYMM.NNNNN mentions, with a color-coded chip: sky for internal jumps, mint for arXiv papers, PDFs, and web articles, amber for external web pages. Lowercase a-z or a click opens the target in place. Uppercase A-Z, Shift+Click, or Alt+Click fetches it in a background worker without stealing focus, and the chip flips to a 1/2* unseen counter when it lands. Backspace walks history back, inside a paper and across papers in the stack.",
+    a: "Press ; in reading mode and hoja labels every visible link, plus plain-text arXiv:YYMM.NNNNN mentions, with a color-coded chip: sky for internal jumps, mint for arXiv papers, PDFs, and web articles, amber for external web pages. Lowercase a-z opens in place; uppercase A-Z, Shift+Click, or Alt+Click fetches in a background worker without stealing focus, flipping to a 1/2* unseen counter when it lands. Backspace walks history back inside and across papers.",
   },
   {
     q: "Can I search across every open paper at once?",
-    a: "Yes. Press F inside the reader to search every document in the stack, then Enter to jump into a hit in another document; Backspace returns you to where you started. Agents get the same index with hoja ctl search <query> [--limit N] [--json], which returns hits with document title, page, and snippet, plus truncated and searched_docs when the stack was too large for one control frame.",
+    a: "Yes. Press F inside the reader to search every document in the stack, then Enter to jump into a hit in another document; Backspace returns you to where you started. Agents get the same index with hoja ctl search <query> [--limit N] [--json].",
   },
   {
     q: "How do agent annotations coexist with my own highlights?",
-    a: "Each document has one human layer, written only by the reader, plus one JSON sidecar per agent layer: <hash>.json for your marks and <hash>.<agent>.json for each agent. An agent adds marks with hoja annot add --by <agent>, reads yours with hoja annot ls --by human, and clears only its own work with hoja annot clear --by <agent>. Human marks render solid while agent marks render with dashed underlines and hollow badges, so the two never look the same. v toggles agent layer visibility, T shows annotations across the whole stack, and in the drawer a filters by author while k promotes an agent mark into your notes. Phrase matching is reviewed by exit code: 3 means no match, 4 means the phrase repeats and the agent retries with --occurrence.",
+    a: "Each document has one human layer (<hash>.json, written only by the reader) plus one JSON sidecar per agent (<hash>.<agent>.json). An agent adds marks with hoja annot add or apply --by <agent>, reads yours with hoja annot ls --by human, and clears only its own layer. Human marks render solid while agent marks render with dashed underlines and hollow badges. v toggles agent visibility, T shows annotations across the stack, and k in the drawer promotes an agent mark into your notes.",
   },
   {
     q: "Can I export my annotations as an Obsidian literature note?",
-    a: "Yes. hoja annot export <target|--active> --obsidian -o note.md writes one Markdown note with YAML frontmatter for the title, document key, and export date, quotes and notes grouped by page, and Obsidian-safe escaping. Add --include-agent to append agent layers under their own heading. Files are written atomically with mode 0600, and an existing note is never replaced without --force.",
+    a: "Yes. hoja annot export <target|--active> --obsidian -o note.md writes one Markdown note with YAML frontmatter for title, document key, and export date, quotes and notes grouped by page, and Obsidian-safe escaping. Add --include-agent to append agent layers under their own heading. Writes are atomic with mode 0600 and never overwrite without --force.",
   },
   {
     q: "Does hoja work inside tmux?",
-    a: "Yes. When TMUX is set, hoja wraps every graphics frame in the tmux passthrough sequence automatically, and hoja doctor reports the tmux state plus the allow-passthrough setting with the fix. If frames come out blank, run: tmux set -g allow-passthrough on.",
+    a: "Yes. When TMUX is set, hoja wraps every graphics frame in the tmux passthrough sequence automatically, and hoja doctor checks allow-passthrough. If frames come out blank, run: tmux set -g allow-passthrough on.",
   },
   {
     q: "Can I keep hoja's data in my dotfiles, iCloud, or a git repo?",
-    a: "Set HOJA_DATA_DIR to an absolute private directory (mode 0700, no tilde, no ..) and annotations/, state/, and stacks/ live there together. hoja rejects relative paths, refuses a directory you do not own or that is group or world writable, and keeps control sockets in the local cache because socket paths are length limited.",
+    a: "Set HOJA_DATA_DIR to an absolute private directory (mode 0700, no tilde, no ..) and annotations/, state/, and stacks/ live there together. Control sockets remain in the local cache because Unix socket paths are length limited.",
   },
   {
     q: "Can hoja keep several papers open and be driven from another pane?",
-    a: 'Yes. Every repo gets a document stack: b opens the switcher, the apostrophe key jumps to the last document, [ and ] walk the stack, x closes the current document, B toggles the wide rail at 140 columns, S toggles a side-by-side 2up spread on terminals at 160 columns or wider, F searches every open document, and T reads annotations across the whole stack. Any pane can drive the running reader with hoja ctl, for example hoja ctl open ./related-paper.pdf to push a paper in the background, hoja ctl switch 2, hoja ctl goto --page 7, hoja ctl search "scaled dot-product" to search the whole stack, or hoja ctl peek --text to read the visible page without moving it. Rex splits export HOJA_ANCHOR so the reader and the agent pane find each other.',
+    a: "Yes. Every repo gets a lazy document stack (20+ PDFs boot in ~450 ms): b opens the switcher, apostrophe jumps to the last doc, [ and ] walk the stack, x closes one, B toggles the wide rail at 140 columns, S toggles 2up spread at 160+ columns, F searches every open doc, and T reads annotations across the stack. Any pane can drive the reader with hoja ctl open, switch, goto, search, or peek. Rex splits export HOJA_ANCHOR so the reader and agent pane pair automatically.",
   },
   {
     q: "How does an AI agent learn to use hoja?",
-    a: "hoja embeds its own agent playbooks in the binary, so they always match the installed version. hoja skills get core covers headless text and PNG extraction, annotation workflows, and troubleshooting, hoja skills get core --full adds every flag and JSON schema, hoja skills get annotate is the color coded study guide playbook, and hoja skills get rex covers driving a live reader beside an agent in Rex. hoja skills list shows everything available on the installed build.",
+    a: "Run npx skills add crafter-station/hoja, and the binary embeds its own version-matched playbooks: hoja skills get core (--full for every flag and schema), hoja skills get annotate, and hoja skills get rex.",
   },
   {
     q: "How does OKLab recoloring differ from dark-mode PDF inversion?",
-    a: "Naive RGB inversion flips red plots to cyan and corrupts photographs. hoja reads terminal background and foreground colors via OSC 10/11 and maps neutral paper and ink through a 64^3 OKLab lightness transfer LUT while preserving vector chroma and masking embedded raster photos occupying under 75% of page area. Dark, chromatic, or busy pages are detected and kept uncropped and unrecolored, so full-bleed covers and colored slides keep their original layout and color.",
-  },
-  {
-    q: "Which terminals support hoja?",
-    a: "Any terminal implementing the Kitty Graphics Protocol and OSC 10/11 theme queries on macOS or Linux. hoja is built and tested primarily for Ghostty and Rex (including a native Rex Cmd+Shift+P Lua plugin via hoja rex install).",
+    a: "Naive RGB inversion flips red plots to cyan and corrupts photographs. hoja reads terminal background and foreground colors via OSC 10/11 and maps neutral paper and ink through a 64^3 OKLab lightness LUT while preserving vector chroma and masking embedded raster photos under 75% of page area. Dark, chromatic, or busy pages are kept uncropped and unrecolored.",
   },
   {
     q: "How does equation handoff to coding agents work?",
-    a: "Dragging a selection box over any equation (or pressing y / @ to hand off the visible portion of the center page) renders that exact region at 2x density in crisp paper ink with the full-page width capped at 3600 px, saves region.png, selection.md, and meta.json under ~/.cache/hoja/handoff/, and copies the path via OSC 52 and pbcopy so you can paste it into fx, Codex, or Claude Code.",
+    a: "Dragging a SNIP selection box over any equation (or pressing y / @ for the visible center page) renders that region at 2x density in crisp paper ink (capped at 3600 px full-page width), saves region.png, selection.md, and meta.json under ~/.cache/hoja/handoff/, and copies the path via OSC 52 and pbcopy.",
   },
   {
     q: "Can hoja live-preview Markdown, LaTeX, and Typst files?",
-    a: "Yes. hoja notes.md --watch compiles Markdown with $...$ and $$...$$ through typst (cmarker and mitex) in roughly 100 ms warm, hoja paper.tex --watch compiles LaTeX via tectonic, and hoja notes.typ --watch compiles a Typst file with typst compile --root. All three keep your scroll position across reloads.",
+    a: "Yes. hoja notes.md --watch compiles Markdown math through typst (cmarker and mitex) in ~100 ms warm, hoja paper.tex --watch compiles LaTeX via tectonic, and hoja notes.typ --watch compiles Typst with --root, all while keeping your scroll position intact.",
   },
   {
     q: "How do I install hoja?",
-    a: "Install via shell script (curl -fsSL https://hoja.crafter.run/install.sh | sh), Homebrew (brew install crafter-station/tap/hoja), Bun or npm (bun add -g @crafter/hoja or npm install -g @crafter/hoja), or Cargo (cargo install hoja). Then run hoja setup once to download and SHA-256 verify libpdfium.",
+    a: "Install via shell script (curl -fsSL https://hoja.crafter.run/install.sh | sh), Homebrew (brew install crafter-station/tap/hoja), Bun or npm (bun add -g @crafter/hoja), or Cargo (cargo install hoja). Then run hoja setup once and npx skills add crafter-station/hoja to teach your coding agent.",
   },
   {
     q: "What license is hoja released under and who maintains it?",
@@ -81,18 +90,6 @@ const FAQS = [
 const ABOUT_GRAPH = {
   "@context": "https://schema.org",
   "@graph": [
-    {
-      "@type": "Organization",
-      "@id": ENTITY_IDS.organization,
-      name: "Crafter Station",
-      url: "https://crafter.run",
-    },
-    {
-      "@type": "Person",
-      "@id": ENTITY_IDS.person,
-      name: "Railly Hugo",
-      url: "https://www.railly.dev",
-    },
     {
       "@type": "AboutPage",
       "@id": ENTITY_IDS.aboutPage,
@@ -135,14 +132,17 @@ const ABOUT_GRAPH = {
   ],
 };
 
-export const metadata: Metadata = {
-  title: "About & FAQ | hoja",
-  description:
-    "hoja reads any PDF, arXiv preprint, slide deck, web article, or EPUB book in your terminal with continuous scroll, link hints that open citations in place, OKLab theme recoloring, and local highlights and notes.",
-  alternates: {
-    canonical: "/about",
-  },
-};
+const ABOUT_DESCRIPTION =
+  "Architecture, terminal compatibility, Claude Code/Codex/fx integration, honest scope limits, and FAQ for hoja, the MIT-licensed Rust terminal reading desk.";
+
+export const metadata = buildPageMetadata({
+  title: "About & FAQ",
+  description: ABOUT_DESCRIPTION,
+  path: "/about",
+  type: "website",
+  ogImage: `/api/og?title=${encodeURIComponent("About hoja & FAQ")}&eyebrow=${encodeURIComponent(`OPEN SOURCE · RUST · MIT · v${VERSION}`)}`,
+  ogAlt: "About hoja & FAQ",
+});
 
 export default function AboutPage() {
   return (
@@ -157,9 +157,9 @@ export default function AboutPage() {
 
       <div className="docs-shell">
         <header className="about-hero">
-          <p className="eyebrow">Open Source · Rust · MIT</p>
+          <p className="eyebrow">Open Source · Rust · MIT · v{VERSION}</p>
           <h1 className="chapter-title docs-title">
-            Pixel-exact PDFs <em>beside your coding agent.</em>
+            The terminal reading desk <em>beside your coding agent.</em>
           </h1>
           <p className="docs-lead docs-hero-lead">
             hoja renders any local or remote PDF, slide deck, arXiv preprint,
@@ -172,7 +172,10 @@ export default function AboutPage() {
             <span className="docs-badge">MIT</span>
             <span className="docs-badge">macOS + Linux</span>
             <span className="docs-badge">Ghostty + Rex</span>
-            <span className="docs-badge docs-badge-accent">v0.2.1</span>
+            <span className="docs-badge docs-badge-accent">v{VERSION}</span>
+            <a href="/about.md" className="docs-badge">
+              View .md
+            </a>
           </div>
         </header>
 
@@ -184,10 +187,10 @@ export default function AboutPage() {
             </p>
             <p className="docs-p">
               Reading PDFs, technical docs, slide decks, web articles, EPUB
-              books, or ML and math papers in a Ghostty or Rex split pane with
-              continuous scroll, link hints that open cited papers in your
-              stack, highlights and notes, exact equation handoff, and live
-              Markdown, LaTeX, or Typst watch.
+              books, or ML and math papers beside Claude Code, Codex, or fx in
+              Ghostty or Rex with continuous scroll, ; citation hints,
+              cross-stack search, layered agent annotations, 2x equation
+              handoff, Obsidian export, and live Markdown/LaTeX/Typst watch.
             </p>
           </div>
           <div className="docs-card">
@@ -197,9 +200,11 @@ export default function AboutPage() {
             </p>
             <p className="docs-p">
               Terminals without Kitty Graphics Protocol support (such as macOS
-              Terminal.app), or workflows that need interactive PDF form
-              filling, digital signatures, or editing PDF annotations in place
-              (hoja stores highlights and notes locally and exports Markdown).
+              Terminal.app), DRM-locked EPUBs, or workflows needing interactive
+              PDF form filling, digital signatures, or in-place PDF annotation
+              editing. See our{" "}
+              <Link href="/compare">honest comparison page</Link> for
+              alternatives.
             </p>
           </div>
         </section>
@@ -219,22 +224,7 @@ export default function AboutPage() {
           </dl>
         </section>
 
-        <footer className="docs-footer">
-          <div className="docs-footer-links">
-            <Link href="/">Interactive demo</Link>
-            <Link href="/docs">Docs</Link>
-            <a
-              href="https://github.com/crafter-station/hoja"
-              target="_blank"
-              rel="noreferrer"
-            >
-              GitHub
-            </a>
-            <a href="/llms.txt">llms.txt</a>
-            <a href="/llms-full.txt">llms-full.txt</a>
-          </div>
-          <span>hoja v0.2.1 · MIT · Built at Crafter Station</span>
-        </footer>
+        <SiteFooter markdownPath="/about.md" />
       </div>
     </main>
   );

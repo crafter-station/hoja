@@ -8,8 +8,9 @@ export interface HojaSceneState {
   beamOpacity: number;
   // Transition 1 -> 2: Sheet glides from right desk into left terminal pane
   dockT: number;
-  // Chapter 2: Auto-crop + zoom from full sheet to Equation (1)
+  // Chapter 2: Auto-crop + zoom + live ; link-hint chips
   cropT: number;
+  hintT: number;
   terminalChromeOpacity: number;
   cropRailOpacity: number;
   // Chapter 3: Rubber-band selection + 2x region.png flight + honest 3-step handoff
@@ -105,8 +106,11 @@ export function evaluateTimeline(
   const dockT = easeInOutCubic(range01(p, 0.12, 0.26));
   const terminalChromeOpacity = easeOutCubic(range01(p, 0.16, 0.23));
 
-  // Chapter 2: Auto-crop strips wide margins + vertical arXiv stamp while zooming onto Eq (1)
+  // Chapter 2: Auto-crop strips wide margins + vertical arXiv stamp while ; link hints light up
   const cropT = easeInOutCubic(range01(p, 0.18, 0.3));
+  const hintT =
+    easeOutCubic(range01(p, 0.22, 0.27)) *
+    (1 - easeOutCubic(range01(p, 0.34, 0.39)));
   const ch2HeadIn = easeOutCubic(range01(p, 0.19, 0.25));
   const ch2HeadOut = 1 - easeOutCubic(range01(p, 0.33, 0.38));
   const ch2HeadOpacity = ch2HeadIn * ch2HeadOut;
@@ -136,8 +140,7 @@ export function evaluateTimeline(
     (1 - easeOutCubic(range01(p, 0.53, 0.58)));
 
   // Chapter 4: Bidirectional annotate. Human marks stay solid, agent marks arrive
-  // dashed with hollow badges through isolated sidecars. The ramp is monotonic so
-  // every mark draws once and holds while the sheet is still on the paper.
+  // dashed with hollow badges through isolated sidecars.
   const annotT = easeInOutCubic(range01(p, 0.56, 0.66));
 
   const ch4HeadIn = easeOutCubic(range01(p, 0.61, 0.67));
@@ -156,6 +159,7 @@ export function evaluateTimeline(
     beamOpacity,
     dockT,
     cropT,
+    hintT,
     terminalChromeOpacity,
     cropRailOpacity,
     dragT,

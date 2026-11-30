@@ -94,10 +94,12 @@ describe("hoja-timeline permanence and reversibility", () => {
     expect(ch2.wipePos).toBeLessThanOrEqual(0);
     expect(ch2.dockT).toBe(1);
     expect(ch2.cropT).toBeGreaterThan(0.7);
+    expect(ch2.hintT).toBe(1);
     expect(ch2.terminalChromeOpacity).toBe(1);
     expect(ch2.ch2HeadOpacity).toBe(1);
 
     const ch3 = evaluateTimeline(CHAPTER_STOPS[3]);
+    expect(ch3.hintT).toBe(0);
     expect(ch3.dragT).toBe(1);
     expect(ch3.handoffT).toBe(1);
     expect(ch3.pasteStep).toBe(3);

@@ -1,6 +1,6 @@
 # `hoja.crafter.run` — Design Log (`$award-site`)
 
-Status: **Steps 1-3 in progress (Stills loop at `1440x900` + `390x844`)**
+Status: **v0.2.1 shipped — 5-chapter interactive showcase + SSR editorial landing, split docs, playbooks, integrations, comparison, OKLab engineering deep dive, and generated `llms.txt`**
 Repo: `crafter-station/hoja` (`web/`)
 Deploy target: Vercel (`crafter-station` scope) -> `hoja.crafter.run`
 
@@ -9,7 +9,7 @@ Deploy target: Vercel (`crafter-station` scope) -> `hoja.crafter.run`
 ## Step 1: The One Idea
 
 **The one sentence:**
-> The site IS a live arXiv paper sitting on a terminal's dark glass, where scrolling scrubs OKLab ink transfer, crops margins, drags an equation straight into an agent pane, and live-compiles LaTeX.
+> The site IS a live arXiv paper sitting on a terminal's dark glass, where scrolling scrubs OKLab ink transfer, reveals `;` citation link hints and multi-doc stack search, drags an equation straight into an agent pane, applies isolated agent annotations, and exports to Obsidian alongside live `--watch` authoring.
 
 **Unique art direction sentence (anti-template anchor):**
 > High-contrast New Computer Modern letterpress paper meeting `#18181b` obsidian terminal dark glass across a single continuous OKLab luminance transfer, lit like a drafting desk over dark slate, bisected by one surgical burnt-orange sigma calibration line (`#f97316`).
@@ -21,13 +21,14 @@ Deploy target: Vercel (`crafter-station` scope) -> `hoja.crafter.run`
 4. **Static GIF grid of terminal recordings:** Breaks object continuity between chapters (every tile is a hard cut) and fails the permanence rule.
 
 **Archetype:**
-**Object Hero** (one physical academic paper sheet studied and transformed across the entire document) fused with **Product Demo of Itself** (the WebGL2 fragment shader literally runs the exact OKLab lightness transfer, chroma gate, gamut clamp, and raster photo masking ported line-for-line from `src/recolor.rs`).
+**Object Hero** (one physical academic paper sheet studied and transformed across the entire document) fused with **Product Demo of Itself** (the WebGL2 fragment shader literally runs the exact OKLab lightness transfer, chroma gate, gamut clamp, and raster photo masking ported line-for-line from `src/recolor.rs`), backed by full SSR editorial sections below the fold for zero-JS readability, SEO, and GEO.
 
-**4-Chapter Continuous Hero Chain (zero cuts; one sheet persists end-to-end):**
-1. **Chapter 1 — Paper -> Terminal Ink:** Full-bleed Typst-compiled arXiv specimen sheet resting on a lit dark drafting surface. Scroll scrubs a live GLSL OKLab optical wipe (`--t-wipe: 0 -> 1`): warm archival cotton paper maps to `#18181b` dark terminal glass, black Computer Modern ink maps to `#f4f4f5`, Figure 1's crimson/cobalt/emerald/amber diagrams keep exact hue (`ΔH = 0°`), and Figure 2's optical dispersion raster stays masked (`area < 75%`).
-2. **Chapter 2 — Margins -> Split Pane:** That exact sheet (now 100% in `#18181b` terminal glass) auto-crops its wide NeurIPS margins (`--t-crop: 0 -> 1`, stripping `-25.9%` horizontal whitespace and the vertical `arXiv:2611.00402v1` stamp), locks inside a Ghostty/Rex split pane beside `fx`, and zooms smoothly (`--t-zoom: 0 -> 1`) onto Equation (1) (`Attention(Q, K, V)`).
-3. **Chapter 3 — Equation -> Agent Handoff:** On that exact zoomed sheet, a 3px `#f97316` rubber-band box sweeps over Equation (1), lifting the crisp 2x paper-ink `region.png` crop across the 1px terminal split divider into the right-hand `fx` pane, which emits exact `\operatorname{Attention}(Q, K, V)` and verifies `src/attention.rs`.
-4. **Chapter 4 — Live `.md` / `.tex` + Install Finale:** The sheet recompiles in-place (98 ms `typst` + `mitex` hot-reload) to the real compiled `fixtures/sample-math.md` through the exact same OKLab shader beside the Markdown source buffer, closing on the centered `hoja` monumental wordmark above the 4 copyable CLI commands (`cargo install --git https://github.com/crafter-station/hoja`, `hoja setup`, `hoja 1706.03762`, `hoja rex install`).
+**5-Chapter Continuous Hero Chain (zero cuts; one sheet persists end-to-end across `800svh`, with `prefers-reduced-motion` support and instant chapter-jump chips):**
+1. **Chapter 1 — Open Anything + OKLab Ink Transfer:** Full-bleed Typst-compiled `v0.2.1` specimen resting on a lit drafting desk beside immediate copyable install (`curl`/`brew`/`bun`/`cargo`) and `npx skills add crafter-station/hoja`. Scroll or drag scrubs the live GLSL OKLab optical wipe (`--t-wipe: 0 -> 1`).
+2. **Chapter 2 — Citations, Auto-Crop & Control Plane:** That exact sheet auto-crops (`-25.9%` margin, vertical arXiv stamp stripped), docks into a Ghostty/Rex split pane, lights up `;` link-hint chips (`a` internal jump, `A` background arXiv fetch -> `1/2*`), and shows `hoja ctl search`, `ctl open`, and `ctl peek` beside the paper without stealing focus.
+3. **Chapter 3 — Equation -> 2× Agent Handoff:** A 3px `#f97316` rubber-band box sweeps over Equation (1), lifting the crisp 2x paper-ink `region.png` crop across the divider into the coding agent pane over OSC 52.
+4. **Chapter 4 — Bidirectional Study Desk:** Real prompt + valid `hoja annot apply --active - --by fx --batch study-1 < marks.json` writing into isolated `<hash>.fx.json` sidecar (solid human bars vs. dashed agent underlines and hollow `fx` badge, `k` keep, `v` hide, `100+ fps · 0.05 ms · gpu`).
+5. **Chapter 5 — Obsidian Export, Live `--watch` & Install Finale:** The sheet live-compiles in place (`98 ms` `typst` + `mitex`) beside `hoja annot export --active --obsidian --include-agent` YAML frontmatter, closing on the monumental `hoja` wordmark above copyable install commands (`curl`, `brew`, `bun`, `npm`, `cargo install hoja`, `hoja setup`, `npx skills add crafter-station/hoja`, `hoja 1706.03762`, `hoja rex install`), followed directly by SSR editorial landing sections.
 
 **Handmade Real Specimen Assets (`web/assets/specimen/`):**
 - `paper-sheet.typ` -> `paper-sheet.png` (`2040x2640`, real Typst `New Computer Modern` + `New Computer Modern Math`, original Crafter Station Systems Group specimen citing Vaswani et al. [1] verbatim for Equation (1) with zero invented attribution).

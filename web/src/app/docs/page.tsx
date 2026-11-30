@@ -1,7 +1,10 @@
 import DocsCopyBlock from "@/components/DocsCopyBlock";
+import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
-import { ENTITY_IDS, OG_ALT, SITE_URL } from "@/lib/site-copy";
-import type { Metadata } from "next";
+import { DOCS_SUBROUTES, PLAYBOOK_ROUTES } from "@/lib/routes";
+import { buildPageMetadata } from "@/lib/seo";
+import { AGENT_SKILL_INSTALL_CMD } from "@/lib/site-commands";
+import { ENTITY_IDS, LAST_MODIFIED, SITE_URL, VERSION } from "@/lib/site-copy";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
@@ -9,40 +12,27 @@ const DOCS_PAGE_ID = `${SITE_URL}/docs#page`;
 const DOCS_BREADCRUMB_ID = `${SITE_URL}/docs#breadcrumb`;
 
 const DOCS_DESCRIPTION =
-  "Install hoja v0.2.1, read PDFs, arXiv papers, web articles, EPUB books, and Typst source in your terminal, follow citations inside your stack, and search every open document.";
+  "Start your first five-minute study session with hoja v0.2.1: open PDFs, arXiv papers, web articles, EPUBs, and Typst, connect Claude Code, Codex, or fx, and export to Obsidian.";
 
 const DOCS_GRAPH = {
   "@context": "https://schema.org",
   "@graph": [
     {
-      "@type": "Organization",
-      "@id": ENTITY_IDS.organization,
-      name: "Crafter Station",
-      url: "https://crafter.run",
-    },
-    {
-      "@type": "Person",
-      "@id": ENTITY_IDS.person,
-      name: "Railly Hugo",
-      url: "https://www.railly.dev",
-    },
-    {
       "@type": "TechArticle",
       "@id": DOCS_PAGE_ID,
-      headline: "hoja documentation",
+      headline: "hoja documentation: your first session in five minutes",
       name: "Documentation | hoja",
       description: DOCS_DESCRIPTION,
       url: `${SITE_URL}/docs`,
       inLanguage: "en",
       isPartOf: { "@id": ENTITY_IDS.website },
       mainEntityOfPage: { "@id": DOCS_PAGE_ID },
-      about: { "@type": "SoftwareApplication", "@id": ENTITY_IDS.app },
+      about: { "@id": ENTITY_IDS.app },
       breadcrumb: { "@id": DOCS_BREADCRUMB_ID },
       author: { "@id": ENTITY_IDS.person },
       publisher: { "@id": ENTITY_IDS.organization },
-      version: "0.2.1",
-      dateModified: "2026-11-29",
-      proficiencyLevel: "Expert",
+      version: VERSION,
+      dateModified: LAST_MODIFIED,
       dependencies:
         "macOS or Linux terminal with Kitty Graphics Protocol and OSC 10/11 support",
     },
@@ -67,30 +57,18 @@ const DOCS_GRAPH = {
   ],
 };
 
-export const metadata: Metadata = {
-  title: "Documentation | hoja",
+export const metadata = buildPageMetadata({
+  title: "Documentation",
   description: DOCS_DESCRIPTION,
-  alternates: {
-    canonical: "/docs",
-  },
-  openGraph: {
-    title: "Documentation | hoja",
-    description: DOCS_DESCRIPTION,
-    url: "/docs",
-    siteName: "hoja",
-    type: "article",
-    images: [
-      {
-        url: "/og.png",
-        width: 1200,
-        height: 630,
-        alt: OG_ALT,
-      },
-    ],
-  },
-};
+  path: "/docs",
+  type: "article",
+  ogImage: `/api/og?title=${encodeURIComponent("Your first session in five minutes.")}&eyebrow=${encodeURIComponent(`DOCUMENTATION · v${VERSION}`)}`,
+  ogAlt: "hoja Documentation",
+});
 
 const TOC = [
+  { id: "first-session", label: "First 5-min session" },
+  { id: "guides-hub", label: "Deep guides & playbooks" },
   { id: "quick-start", label: "Quick start" },
   { id: "arxiv", label: "arXiv reading desk" },
   { id: "pdf", label: "PDFs, articles, books" },
@@ -177,22 +155,26 @@ export default function DocsPage() {
 
       <div className="docs-shell">
         <header className="docs-hero">
-          <p className="eyebrow">Documentation · v0.2.1</p>
+          <p className="eyebrow">Documentation · v{VERSION}</p>
           <h1 className="chapter-title docs-title">
-            Every flag, key, and path <em>in one page.</em>
+            Your first session <em>in five minutes.</em>
           </h1>
           <p className="docs-lead docs-hero-lead">
-            Install hoja, open a paper by arXiv ID, a web article, a book, or a
-            Typst file, keep twenty of them in one stack, follow citations
-            without losing your place, and let the agent in the next pane read
-            and write beside you. Everything below matches the shipped v0.2.1
+            Install hoja, connect Claude Code, Codex, or fx via{" "}
+            <code className="docs-inline-code">{AGENT_SKILL_INSTALL_CMD}</code>,
+            open an arXiv paper, EPUB book, web article, or Typst file, follow
+            citations without leaving your terminal, and export your annotated
+            session to Obsidian. Everything below matches the shipped v{VERSION}{" "}
             binary.
           </p>
           <div className="docs-badge-row">
             <span className="docs-badge">MIT</span>
             <span className="docs-badge">macOS + Linux</span>
             <span className="docs-badge">Ghostty + Rex</span>
-            <span className="docs-badge docs-badge-accent">v0.2.1</span>
+            <span className="docs-badge docs-badge-accent">v{VERSION}</span>
+            <a href="/docs.md" className="docs-badge">
+              View .md
+            </a>
           </div>
         </header>
 
@@ -206,9 +188,176 @@ export default function DocsPage() {
                 </li>
               ))}
             </ul>
+            <div className="docs-toc-group">
+              <p className="docs-toc-title">Deep Guides</p>
+              <ul className="docs-toc-list">
+                {DOCS_SUBROUTES.map((route) => (
+                  <li key={route.path}>
+                    <Link href={route.path}>{route.label}</Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="docs-toc-group">
+              <p className="docs-toc-title">Playbooks</p>
+              <ul className="docs-toc-list">
+                {PLAYBOOK_ROUTES.map((route) => (
+                  <li key={route.path}>
+                    <Link href={route.path}>{route.label}</Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </aside>
 
           <article className="docs-content">
+            <Section
+              id="first-session"
+              kicker="00 · Five-Minute Session"
+              title={
+                <>
+                  Complete the full loop <em>once.</em>
+                </>
+              }
+              lead="Instead of memorizing flags first, run the real end-to-end study loop: install, teach your agent, open a paper, follow a citation, ask for an annotated guide, and export to Obsidian."
+            >
+              <Code
+                label="complete loop"
+                code={`
+# 1. Install hoja and verify graphics + libpdfium
+curl -fsSL https://hoja.crafter.run/install.sh | sh
+hoja setup
+hoja doctor
+
+# 2. Teach Claude Code, Codex, or fx how to drive hoja
+${AGENT_SKILL_INSTALL_CMD}
+
+# 3. Open a paper in a Ghostty or Rex split pane
+hoja 1706.03762
+# Inside hoja: press ; then uppercase A-Z to queue a cited paper in the background`}
+              />
+              <div className="docs-card landing-prompt-card">
+                <p className="docs-card-label">
+                  <span>Paste this to your coding agent</span>
+                  <span>Claude Code · Codex · fx</span>
+                </p>
+                <blockquote className="landing-prompt-quote">
+                  &ldquo;Inspect my active paper in hoja, check what I already
+                  highlighted, add a color-coded study guide in your own layer
+                  (claims amber, caveats rose underline, definitions mint, core
+                  equations sky), and export our combined notes to Obsidian at
+                  papers/attention.md.&rdquo;
+                </blockquote>
+                <Code
+                  label="what the agent runs underneath"
+                  code={`
+hoja ctl peek --text
+hoja annot ls --active --by human
+hoja annot apply --active - --by fx --batch study-1 < marks.json
+hoja annot export --active --obsidian --include-agent --output papers/attention.md`}
+                />
+              </div>
+
+              <h3 className="docs-h3">Terminal compatibility</h3>
+              <div className="docs-table-wrap">
+                <table className="docs-table">
+                  <thead>
+                    <tr>
+                      <th>Terminal</th>
+                      <th>Status</th>
+                      <th>Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Ghostty</td>
+                      <td>Tested (primary)</td>
+                      <td>
+                        Native Kitty Graphics Protocol, OSC 10/11 theme sync,
+                        OSC 52 handoff
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>Rex</td>
+                      <td>Tested (primary)</td>
+                      <td>
+                        Includes native Cmd+Shift+P Lua plugin via{" "}
+                        <code>hoja rex install</code> and{" "}
+                        <code>HOJA_ANCHOR</code> pairing
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>tmux (inside Ghostty / Rex)</td>
+                      <td>Tested</td>
+                      <td>
+                        Automatic APC passthrough wrapping; enable{" "}
+                        <code>tmux set -g allow-passthrough on</code>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>Kitty / WezTerm / others</td>
+                      <td>Not CI-tested yet</td>
+                      <td>
+                        Requires Kitty Graphics + OSC 10/11; run{" "}
+                        <code>hoja doctor</code> inside your pane to verify
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>macOS Terminal.app</td>
+                      <td>Unsupported</td>
+                      <td>
+                        No Kitty Graphics Protocol; headless <code>--text</code>{" "}
+                        / <code>--png</code> still work
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+
+            <Section
+              id="guides-hub"
+              kicker="00b · Guides & Playbooks"
+              title={
+                <>
+                  Focused guides <em>by job to be done.</em>
+                </>
+              }
+              lead="Every topic below has its own dedicated URL and clean .md mirror for agents. The full single-page reference continues directly below."
+            >
+              <div className="landing-link-grid">
+                {PLAYBOOK_ROUTES.map((route) => (
+                  <Link
+                    href={route.path}
+                    className="docs-card landing-link-card"
+                    key={route.path}
+                  >
+                    <p className="docs-card-label">
+                      <span>Playbook</span>
+                      <span>→</span>
+                    </p>
+                    <p className="landing-link-title">{route.label}</p>
+                    <p className="docs-p">{route.description}</p>
+                  </Link>
+                ))}
+              </div>
+              <div className="landing-pill-grid" style={{ marginTop: "1rem" }}>
+                {DOCS_SUBROUTES.map((route) => (
+                  <Link
+                    href={route.path}
+                    className="landing-integration-pill"
+                    key={route.path}
+                  >
+                    <span className="landing-integration-name">
+                      {route.label}
+                    </span>
+                    <span className="landing-integration-desc">
+                      {route.description}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </Section>
             <Section
               id="quick-start"
               kicker="01 · Install"
@@ -1751,22 +1900,7 @@ export HOJA_DATA_DIR=/Users/you/hoja-data   # absolute, no ~, mode 0700
           </article>
         </div>
 
-        <footer className="docs-footer">
-          <div className="docs-footer-links">
-            <Link href="/">Interactive demo</Link>
-            <Link href="/about">About &amp; FAQ</Link>
-            <a
-              href="https://github.com/crafter-station/hoja"
-              target="_blank"
-              rel="noreferrer"
-            >
-              GitHub
-            </a>
-            <a href="/llms.txt">llms.txt</a>
-            <a href="/llms-full.txt">llms-full.txt</a>
-          </div>
-          <span>hoja v0.2.1 · MIT · Built at Crafter Station</span>
-        </footer>
+        <SiteFooter markdownPath="/docs.md" />
       </div>
     </main>
   );

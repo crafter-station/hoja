@@ -1,24 +1,36 @@
 export const SITE_URL = "https://hoja.crafter.run";
+export const GITHUB_URL = "https://github.com/crafter-station/hoja";
+export const CRATES_URL = "https://crates.io/crates/hoja";
+export const NPM_URL = "https://www.npmjs.com/package/@crafter/hoja";
+export const BREW_TAP_URL = "https://github.com/crafter-station/homebrew-tap";
+
+export const VERSION = "0.2.1";
+export const LAST_MODIFIED = "2026-11-30";
+
+export const CANONICAL_ONE_LINER =
+  "Terminal reader for PDFs, arXiv papers, web articles, EPUB, Typst, and LaTeX built for you and your coding agent, in Ghostty and Rex.";
 
 export const TITLE =
-  "hoja: Terminal PDF, Paper & LaTeX Reader for Ghostty and Rex";
+  "hoja: Terminal PDF & Paper Reader Built for Coding Agents";
 
 export const DESCRIPTION =
-  "Read any PDF, arXiv paper, slide deck, or live Markdown/LaTeX in Ghostty and Rex. Continuous scroll, OKLab theme ink, highlights, notes, agent handoff.";
+  "Read PDFs, arXiv papers, web articles, EPUB, and live LaTeX in Ghostty or Rex. Your coding agent reads the same page, opens citations, and marks its own layer.";
 
-export const OG_ALT = "hoja: every PDF belongs in terminal glass";
+export const OG_ALT =
+  "hoja: open anything and read it with your coding agent in terminal glass";
 
 export const HERO_H1: readonly [string, string] = [
-  "Every PDF belongs",
-  "in terminal glass.",
+  "Open anything.",
+  "With your agent.",
 ];
 
 export const HERO_LEAD =
-  "Read any PDF, URL, arXiv paper, or live LaTeX with continuous scroll in your terminal theme. OKLab 64³ ink keeps plot hues and leaves dark slides untouched.";
+  "PDFs, arXiv papers, web articles, EPUB books, and live LaTeX or Typst in your terminal theme. Follow citations with ;, let Claude Code, Codex, or fx mark its own layer, and export to Obsidian.";
 
-export const CH1_TELEMETRY = "OKLab 64³ · keeps hue · skips dark slides";
+export const CH1_TELEMETRY = "PDF · arXiv · Web · EPUB · Typst · OKLab 64³";
 
-export const FINALE_SUB = "Read PDFs, papers, and LaTeX where you write code.";
+export const FINALE_SUB =
+  "The terminal reading desk for you and your coding agent.";
 
 export const ENTITY_IDS = {
   organization: "https://crafter.run/#organization",

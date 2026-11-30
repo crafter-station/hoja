@@ -1,3 +1,4 @@
+import { SITE_URL } from "@/lib/site-copy";
 import type { MetadataRoute } from "next";
 
 export default function robots(): MetadataRoute.Robots {
@@ -20,7 +21,6 @@ export default function robots(): MetadataRoute.Robots {
         allow: "/",
       },
     ],
-    sitemap: "https://hoja.crafter.run/sitemap.xml",
-    host: "https://hoja.crafter.run",
+    sitemap: `${SITE_URL}/sitemap.xml`,
   };
 }

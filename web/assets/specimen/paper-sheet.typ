@@ -44,7 +44,7 @@
   #v(0.38em)
   #text(size: 9.5pt, weight: "bold")[Crafter Station Systems Group] \
   #v(0.08em)
-  #text(size: 8.1pt, fill: rgb("#3f3f46"))[`hoja` Technical Specimen #sym.dot.c `v0.1.0` #sym.dot.c `crafter.run`]
+  #text(size: 8.1pt, fill: rgb("#3f3f46"))[`hoja` Technical Specimen #sym.dot.c `v0.2.1` #sym.dot.c `crafter.run`]
 ]
 #v(0.28em)
 
@@ -160,7 +160,7 @@ Given neutral paper lightness $L_"paper"$ and ink lightness $L_"ink"$, every unm
   [
     #text(weight: "bold", size: 9.8pt)[3  Split-Pane Pipeline & Latency]
     #v(0.24em)
-    Odd/even auto-crop strips the single-page `arXiv` margin stamp and gains 1.48#sym.times readable width in half-screen Ghostty and Rex splits.
+    Per-page auto-crop strips the single-page `arXiv` margin stamp and gains 1.48#sym.times readable width in half-screen Ghostty and Rex splits.
     #v(0.35em)
     #set text(size: 7.8pt)
     #table(

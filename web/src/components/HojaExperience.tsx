@@ -10,11 +10,21 @@ import {
   range01,
 } from "@/lib/hoja-timeline";
 import { OklabDualRenderer, PAPER_METRICS } from "@/lib/oklab-shader";
-import { CH1_TELEMETRY, FINALE_SUB, HERO_H1, HERO_LEAD } from "@/lib/site-copy";
+import {
+  AGENT_SKILL_INSTALL_CMD,
+  INSTALL_CHANNELS,
+  type InstallChannelId,
+} from "@/lib/site-commands";
+import {
+  CH1_TELEMETRY,
+  FINALE_SUB,
+  HERO_H1,
+  HERO_LEAD,
+  VERSION,
+} from "@/lib/site-copy";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import Lenis from "lenis";
-import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HojaMark } from "./HojaMark";
 import { SiteHeader } from "./SiteHeader";
@@ -44,79 +54,48 @@ interface InstallCommand {
   render: React.ReactNode;
 }
 
-type InstallChannelId = "curl" | "brew" | "bun" | "npm" | "cargo";
-
-interface InstallChannel {
-  id: InstallChannelId;
-  label: string;
-  cmd: string;
-  note: string;
-  render: React.ReactNode;
+function renderInstallChannel(id: InstallChannelId): React.ReactNode {
+  switch (id) {
+    case "curl":
+      return (
+        <>
+          curl <span className="syn-o">-fsSL</span>{" "}
+          <span className="syn-f">https://hoja.crafter.run/install.sh</span> |
+          sh
+        </>
+      );
+    case "brew":
+      return (
+        <>
+          brew <span className="syn-s">install</span>{" "}
+          <span className="syn-f">crafter-station/tap/hoja</span>
+        </>
+      );
+    case "bun":
+      return (
+        <>
+          bun <span className="syn-s">add</span>{" "}
+          <span className="syn-o">-g</span>{" "}
+          <span className="syn-f">@crafter/hoja</span>
+        </>
+      );
+    case "npm":
+      return (
+        <>
+          npm <span className="syn-s">install</span>{" "}
+          <span className="syn-o">-g</span>{" "}
+          <span className="syn-f">@crafter/hoja</span>
+        </>
+      );
+    case "cargo":
+      return (
+        <>
+          cargo <span className="syn-s">install</span>{" "}
+          <span className="syn-f">hoja</span>
+        </>
+      );
+  }
 }
-
-const INSTALL_CHANNELS: InstallChannel[] = [
-  {
-    id: "curl",
-    label: "curl",
-    cmd: "curl -fsSL https://hoja.crafter.run/install.sh | sh",
-    note: "macOS · Linux",
-    render: (
-      <>
-        curl <span className="syn-o">-fsSL</span>{" "}
-        <span className="syn-f">https://hoja.crafter.run/install.sh</span> | sh
-      </>
-    ),
-  },
-  {
-    id: "brew",
-    label: "brew",
-    cmd: "brew install crafter-station/tap/hoja",
-    note: "Homebrew",
-    render: (
-      <>
-        brew <span className="syn-s">install</span>{" "}
-        <span className="syn-f">crafter-station/tap/hoja</span>
-      </>
-    ),
-  },
-  {
-    id: "bun",
-    label: "bun",
-    cmd: "bun add -g @crafter/hoja",
-    note: "Bun · MIT",
-    render: (
-      <>
-        bun <span className="syn-s">add</span> <span className="syn-o">-g</span>{" "}
-        <span className="syn-f">@crafter/hoja</span>
-      </>
-    ),
-  },
-  {
-    id: "npm",
-    label: "npm",
-    cmd: "npm install -g @crafter/hoja",
-    note: "npm · MIT",
-    render: (
-      <>
-        npm <span className="syn-s">install</span>{" "}
-        <span className="syn-o">-g</span>{" "}
-        <span className="syn-f">@crafter/hoja</span>
-      </>
-    ),
-  },
-  {
-    id: "cargo",
-    label: "cargo",
-    cmd: "cargo install hoja",
-    note: "crates.io · MIT",
-    render: (
-      <>
-        cargo <span className="syn-s">install</span>{" "}
-        <span className="syn-f">hoja</span>
-      </>
-    ),
-  },
-];
 
 const POST_INSTALL_COMMANDS: InstallCommand[] = [
   {
@@ -130,12 +109,23 @@ const POST_INSTALL_COMMANDS: InstallCommand[] = [
     ),
   },
   {
-    id: "document",
-    cmd: "hoja document.pdf",
-    note: "PDF · URL · arXiv · .md",
+    id: "skills",
+    cmd: AGENT_SKILL_INSTALL_CMD,
+    note: "Claude Code · Codex · fx",
     render: (
       <>
-        hoja <span className="syn-f">document.pdf</span>
+        npx <span className="syn-s">skills add</span>{" "}
+        <span className="syn-f">crafter-station/hoja</span>
+      </>
+    ),
+  },
+  {
+    id: "document",
+    cmd: "hoja 1706.03762",
+    note: "PDF · URL · arXiv · EPUB · .typ",
+    render: (
+      <>
+        hoja <span className="syn-f">1706.03762</span>
       </>
     ),
   },
@@ -149,6 +139,14 @@ const POST_INSTALL_COMMANDS: InstallCommand[] = [
       </>
     ),
   },
+];
+
+const CHAPTER_JUMPS: readonly { id: ChapterId; label: string }[] = [
+  { id: 1, label: "01 open" },
+  { id: 2, label: "02 ; cite" },
+  { id: 3, label: "03 snip" },
+  { id: 4, label: "04 annotate" },
+  { id: 5, label: "05 export" },
 ];
 
 const CHAPTER_WORLD: Record<
@@ -175,8 +173,8 @@ const CHAPTER_WORLD: Record<
     glow: "#191b22",
     lightBg: "#f5f4ef",
     lightGlow: "#e7e7dd",
-    telemetry: "Auto-Crop · −25.9% margin · arXiv stamp stripped",
-    hint: "02 · Margins → Split ↓",
+    telemetry: "; link hints · stack 1/2* · hoja ctl search",
+    hint: "02 · Citations & Stack ↓",
   },
   3: {
     bg: "#0a0a0d",
@@ -191,7 +189,7 @@ const CHAPTER_WORLD: Record<
     glow: "#1c1522",
     lightBg: "#f6f3ee",
     lightGlow: "#eee3e3",
-    telemetry: "Bidirectional · solid human · dashed agent · GPU a=p",
+    telemetry: "Bidirectional · solid human · dashed agent · 0.05 ms",
     hint: "04 · Agent <-> Reader ↓",
   },
   5: {
@@ -199,7 +197,7 @@ const CHAPTER_WORLD: Record<
     glow: "#1d1612",
     lightBg: "#f7f5f0",
     lightGlow: "#f0e5d8",
-    telemetry: "Live Watch · typst + mitex · --watch",
+    telemetry: "--obsidian export · typst + mitex · --watch",
     hint: "hoja.crafter.run",
   },
 };
@@ -256,6 +254,10 @@ function computeAspectNoteWindow(
   return [0.03, 0.03 - padY, 0.97, 0.97 + padY];
 }
 
+// Ch 2 live ; link-hint chip anchors in paper UV (spaced cleanly over citation line)
+const HINT_CITE_ANCHOR = { x: 0.435, y: 0.296 };
+const HINT_BG_ANCHOR = { x: 0.615, y: 0.296 };
+
 // Ch 4 bidirectional annotation geometry in paper UV (top-left origin),
 // snapped to the paragraph above Equation (1) and to Equation (1) itself.
 const ANNOT_HUMAN_RECT = { x: 0.134, y: 0.2995, w: 0.568, h: 0.0155 };
@@ -292,6 +294,9 @@ export function HojaExperience() {
   const rubberBandRef = useRef<HTMLDivElement | null>(null);
   const flyingCardRef = useRef<HTMLDivElement | null>(null);
   const finaleRef = useRef<HTMLDivElement | null>(null);
+  const hintLayerRef = useRef<HTMLDivElement | null>(null);
+  const hintSkyRef = useRef<HTMLDivElement | null>(null);
+  const hintMintRef = useRef<HTMLDivElement | null>(null);
   const annotLayerRef = useRef<HTMLDivElement | null>(null);
   const annotHumanRef = useRef<HTMLDivElement | null>(null);
   const annotHumanFillRef = useRef<HTMLSpanElement | null>(null);
@@ -301,6 +306,7 @@ export function HojaExperience() {
   const rendererRef = useRef<OklabDualRenderer | null>(null);
   const layoutRef = useRef<MeasuredLayout | null>(null);
   const lenisRef = useRef<Lenis | null>(null);
+  const reducedMotionRef = useRef(false);
   const progressRef = useRef(0);
   const manualWipeOffsetRef = useRef(0);
   const draggingWipeRef = useRef(false);
@@ -535,7 +541,7 @@ export function HojaExperience() {
         renderer.render();
       }
 
-      // 5. Ch 4 bidirectional annotation marks, pixel-aligned on the live paper UV
+      // 5. Ch 2 live ; link hints + Ch 4 bidirectional annotation marks, pixel-aligned on paper UV
       const annotFade = 1 - easeOutCubic(range01(s.progress, 0.74, 0.8));
       const annotAlpha = clamp01(s.annotT * annotFade);
       const humanSweep = easeOutCubic(range01(s.annotT, 0.0, 0.55));
@@ -543,6 +549,18 @@ export function HojaExperience() {
       const badgeT = clamp01(range01(s.annotT, 0.42, 0.82));
       const winX = Math.max(0.001, x1 - x0);
       const winY = Math.max(0.001, y1 - y0);
+
+      if (hintLayerRef.current) {
+        hintLayerRef.current.style.opacity = String(s.hintT);
+      }
+      if (hintSkyRef.current) {
+        hintSkyRef.current.style.left = `${((HINT_CITE_ANCHOR.x - x0) / winX) * 100}%`;
+        hintSkyRef.current.style.top = `${((HINT_CITE_ANCHOR.y - y0) / winY) * 100}%`;
+      }
+      if (hintMintRef.current) {
+        hintMintRef.current.style.left = `${((HINT_BG_ANCHOR.x - x0) / winX) * 100}%`;
+        hintMintRef.current.style.top = `${((HINT_BG_ANCHOR.y - y0) / winY) * 100}%`;
+      }
 
       if (annotLayerRef.current) {
         annotLayerRef.current.style.opacity = String(annotAlpha);
@@ -636,9 +654,17 @@ export function HojaExperience() {
     [applyChapterPalette],
   );
 
-  // Mount ONE WebGL2 dual-texture renderer + ONE Lenis/GSAP ScrollTrigger clock
+  // Mount ONE WebGL2 dual-texture renderer + ONE ScrollTrigger clock (respecting reduced motion)
   useEffect(() => {
     gsap.registerPlugin(ScrollTrigger);
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotionRef.current = mq.matches;
+    const onMqChange = (e: MediaQueryListEvent) => {
+      reducedMotionRef.current = e.matches;
+      applyProgress(progressRef.current);
+    };
+    mq.addEventListener("change", onMqChange);
+
     measureLayout();
 
     const canvas = canvasRef.current;
@@ -670,17 +696,21 @@ export function HojaExperience() {
       }
     }
 
-    // Single clock: GSAP ticker drives Lenis, Lenis updates ScrollTrigger
-    const lenis = new Lenis({ anchors: true });
-    lenisRef.current = lenis;
-    (window as Window & { __lenis?: Lenis }).__lenis = lenis;
-    lenis.on("scroll", ScrollTrigger.update);
+    // Single clock: skip Lenis inertia under prefers-reduced-motion
+    let lenis: Lenis | null = null;
+    let onTick: ((time: number) => void) | null = null;
+    if (!mq.matches) {
+      lenis = new Lenis({ anchors: true });
+      lenisRef.current = lenis;
+      (window as Window & { __lenis?: Lenis }).__lenis = lenis;
+      lenis.on("scroll", ScrollTrigger.update);
 
-    const onTick = (time: number) => {
-      lenis.raf(time * 1000);
-    };
-    gsap.ticker.add(onTick);
-    gsap.ticker.lagSmoothing(0);
+      onTick = (time: number) => {
+        lenis?.raf(time * 1000);
+      };
+      gsap.ticker.add(onTick);
+      gsap.ticker.lagSmoothing(0);
+    }
 
     const st = ScrollTrigger.create({
       trigger: journeyRef.current,
@@ -702,10 +732,12 @@ export function HojaExperience() {
     applyProgress(0);
 
     return () => {
+      mq.removeEventListener("change", onMqChange);
       window.removeEventListener("resize", handleResize);
       st.kill();
-      gsap.ticker.remove(onTick);
-      lenis.destroy();
+      if (onTick) gsap.ticker.remove(onTick);
+      lenis?.destroy();
+      lenisRef.current = null;
       renderer?.destroy();
       rendererRef.current = null;
       document.documentElement.style.removeProperty("--bg");
@@ -725,12 +757,15 @@ export function HojaExperience() {
     if (!el) return;
     const maxScroll = el.offsetHeight - window.innerHeight;
     const y = Math.round(maxScroll * CHAPTER_STOPS[target]);
-    if (lenisRef.current) {
+    if (lenisRef.current && !reducedMotionRef.current) {
       lenisRef.current.scrollTo(y, {
-        immediate: lenisRef.current.prefersReducedMotion,
+        immediate: reducedMotionRef.current,
       });
     } else {
-      window.scrollTo({ top: y, behavior: "smooth" });
+      window.scrollTo({
+        top: y,
+        behavior: reducedMotionRef.current ? "auto" : "smooth",
+      });
     }
   }, []);
 
@@ -766,6 +801,9 @@ export function HojaExperience() {
     [applyProgress],
   );
 
+  const activeChannel =
+    INSTALL_CHANNELS.find((c) => c.id === installChannel) ??
+    INSTALL_CHANNELS[0];
   const world = CHAPTER_WORLD[chapter];
 
   return (
@@ -808,34 +846,97 @@ export function HojaExperience() {
         </div>
 
         {/* ===================================================================
-            CHAPTER 1: Editorial Copy + Right-Desk Sheet Anchor
+            CHAPTER 1: Editorial Copy + Immediate Install & Skill Stack
             =================================================================== */}
         <section
           className="ch1-layer"
-          aria-label="Chapter 1: Paper to Terminal Ink"
+          aria-label="Chapter 1: Open anything with your coding agent"
         >
           <div className="ch1-copy" ref={ch1CopyRef}>
-            <div className="eyebrow">Ghostty &amp; Rex · Kitty Graphics</div>
+            <div className="eyebrow">
+              Terminal Reading Desk · Ghostty &amp; Rex · v{VERSION}
+            </div>
             <h1 className="display-title">
               {HERO_H1[0]}
               <br />
               <em>{HERO_H1[1]}</em>
             </h1>
             <p className="lead-copy">{HERO_LEAD}</p>
-            <div className="ch1-actions">
+
+            <div className="hero-install-box">
+              <div
+                className="hero-install-tabs"
+                role="tablist"
+                aria-label="Hero install method"
+              >
+                {INSTALL_CHANNELS.filter((c) => c.id !== "npm").map((ch) => {
+                  const active = ch.id === installChannel;
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      className={`hero-tab-btn ${active ? "active" : ""}`}
+                      onClick={() => setInstallChannel(ch.id)}
+                    >
+                      {ch.label}
+                    </button>
+                  );
+                })}
+                <span className="hero-tabs-meta">MIT · Rust</span>
+              </div>
               <button
                 type="button"
-                className="cmd-pill-btn"
-                onClick={() => handleCopy("hero-cmd", "hoja 1706.03762")}
+                className="hero-cmd-row"
+                onClick={() => handleCopy("hero-install", activeChannel.cmd)}
+                aria-label={`Copy install command: ${activeChannel.cmd}`}
               >
-                <span>
-                  <span className="prompt">$ </span>hoja{" "}
-                  <span className="arg">1706.03762</span>
+                <span className="hero-cmd-text">
+                  <span className="prompt">$ </span>
+                  {renderInstallChannel(activeChannel.id)}
                 </span>
-                <span className="tag">
-                  {copiedId === "hero-cmd" ? "Copied" : "Copy"}
+                <span
+                  className={`copy-chip ${copiedId === "hero-install" ? "copied" : ""}`}
+                >
+                  {copiedId === "hero-install" ? "Copied" : "Copy"}
                 </span>
               </button>
+              <button
+                type="button"
+                className="hero-cmd-row hero-cmd-skill"
+                onClick={() =>
+                  handleCopy("hero-skill", AGENT_SKILL_INSTALL_CMD)
+                }
+                aria-label={`Copy agent skill command: ${AGENT_SKILL_INSTALL_CMD}`}
+              >
+                <span className="hero-cmd-text">
+                  <span className="prompt">$ </span>npx{" "}
+                  <span className="syn-s">skills add</span>{" "}
+                  <span className="syn-f">crafter-station/hoja</span>
+                </span>
+                <span className="hero-skill-right">
+                  <span className="hero-skill-tag">agent skill</span>
+                  <span
+                    className={`copy-chip ${copiedId === "hero-skill" ? "copied" : ""}`}
+                  >
+                    {copiedId === "hero-skill" ? "Copied" : "Copy"}
+                  </span>
+                </span>
+              </button>
+            </div>
+
+            <div className="hero-jump-row" aria-label="Jump to demo chapters">
+              {CHAPTER_JUMPS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`hero-jump-chip ${chapter === item.id ? "active" : ""}`}
+                  onClick={() => scrollToChapter(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -850,14 +951,15 @@ export function HojaExperience() {
         <div className="split-headers-band">
           <div className="split-head-item" ref={ch2HeadRef}>
             <div>
-              <div className="eyebrow">02 · Odd/Even Auto-Crop &amp; Split</div>
+              <div className="eyebrow">02 · Citations, Stack &amp; Control</div>
               <h2 className="chapter-title">
-                Strip the margins. <em>Keep every symbol.</em>
+                Press ;. <em>Follow every citation.</em>
               </h2>
             </div>
             <p className="chapter-note">
-              Watch the vertical arXiv stamp slide away as auto-crop trims 26%
-              horizontal whitespace to fill a narrow terminal split.
+              Per-page auto-crop strips 26% margins, ; fetches arXiv citations
+              in the background, and F or hoja ctl search queries every open
+              paper without stealing focus.
             </p>
           </div>
 
@@ -870,7 +972,7 @@ export function HojaExperience() {
             </div>
             <p className="chapter-note">
               Hoja writes a crisp 2× paper-ink PNG and copies its path via OSC
-              52. Paste it straight into your coding agent pane.
+              52. Paste it straight into Claude Code, Codex, or fx.
             </p>
           </div>
 
@@ -878,13 +980,13 @@ export function HojaExperience() {
             <div>
               <div className="eyebrow">04 · Bidirectional Study Desk</div>
               <h2 className="chapter-title">
-                Your agent underlines <em>the paper live.</em>
+                Your marks solid. <em>Its marks dashed.</em>
               </h2>
             </div>
             <p className="chapter-note">
-              Agent marks ride isolated sidecars, dashed rose underlines and
-              hollow badges beside your solid highlights: k keeps one, v hides
-              them, b opens the multi-doc stack, all at 0.05 ms GPU scroll.
+              Your agent writes highlights and notes into an isolated sidecar
+              beside yours: k keeps a mark, v hides agent layers, at ~0.05 ms
+              GPU scroll.
             </p>
           </div>
         </div>
@@ -907,22 +1009,20 @@ export function HojaExperience() {
               <span className="titlebar-tab active">
                 {chapter === 5
                   ? "hoja sample-math.md --watch"
-                  : chapter === 4
-                    ? "hoja 2611.00402 --annot"
-                    : "hoja 2611.00402"}
+                  : "hoja 2611.00402"}
               </span>
               <span className="titlebar-tab">
-                {chapter === 5 ? "sample-math.md" : "fx · transformer"}
+                {chapter === 5 ? "papers/attention.md" : "fx · transformer"}
               </span>
             </div>
             <div className="titlebar-right">
               {chapter === 5
-                ? "typst + mitex · --watch"
+                ? "obsidian · --watch"
                 : chapter === 4
                   ? "annot layer · fx sidecar"
                   : chapter === 3
                     ? "OSC 52 · 2× region.png"
-                    : "Ghostty · split 1/2"}
+                    : "stack 1/2* · ctl socket"}
             </div>
           </div>
 
@@ -932,8 +1032,8 @@ export function HojaExperience() {
               <div className="pane-paper-canvas-target">
                 <div className="crop-rail-bar" ref={cropRailRef}>
                   <span>
-                    <strong>AUTO-CROP</strong> −25.9% margin · arXiv stamp
-                    stripped
+                    <strong>AUTO-CROP</strong> −25.9% margin ·{" "}
+                    <strong>; HINTS</strong> a cite · A bg-fetch → 1/2*
                   </span>
                   <span>fit-w · 148%</span>
                 </div>
@@ -948,7 +1048,7 @@ export function HojaExperience() {
                   ) : chapter === 4 ? (
                     <>
                       2611.00402.pdf &nbsp; p 1/1 &nbsp; 148% &nbsp;{" "}
-                      <span className="mode-pill">[fit-w|crop|annot]</span>{" "}
+                      <span className="mode-pill">[fit-w|crop|theme]</span>{" "}
                       <span className="annot-count">2/4*</span>
                     </>
                   ) : chapter === 3 ? (
@@ -956,21 +1056,22 @@ export function HojaExperience() {
                   ) : (
                     <>
                       2611.00402.pdf &nbsp; p 1/1 &nbsp; 148% &nbsp;{" "}
-                      <span className="mode-pill">[fit-w|crop|theme]</span>
+                      <span className="mode-pill">[fit-w|crop|theme]</span>{" "}
+                      <span className="annot-count">1/2*</span>
                     </>
                   )}
                 </span>
                 <span className="hints">
                   {chapter === 5 ? (
-                    "typst live watch"
+                    "typst live watch · 98ms"
                   ) : chapter === 4 ? (
                     <span className="annot-status-pill">
-                      100fps · 0ms · gpu
+                      100+fps · 0.05ms · gpu
                     </span>
                   ) : chapter === 3 ? (
                     "OSC 52 clipboard"
                   ) : (
-                    "/: find · o: outline · y/drag: agent"
+                    ";: hints · F: stack search · b: switch"
                   )}
                 </span>
               </div>
@@ -978,52 +1079,51 @@ export function HojaExperience() {
 
             <div className="split-divider" aria-hidden="true" />
 
-            {/* Right pane: Ch 2 idle fx -> Ch 3 honest 3-step handoff -> Ch 4 annot CLI -> Ch 5 sample-math.md buffer */}
+            {/* Right pane: Ch 2 ctl stack/search -> Ch 3 3-step handoff -> Ch 4 real annot CLI -> Ch 5 obsidian + watch */}
             <div className="pane-right-stage">
               {/* Ch 2 right pane */}
               <div className="pane-right-layer" ref={paneCh2Ref}>
                 <div className="agent-header">
                   <span className="agent-name">fx · coding agent</span>
-                  <span>~/src/transformer · main</span>
+                  <span>stack · 2 docs · no focus stolen</span>
                 </div>
                 <div className="agent-stream">
                   <div>
-                    <span className="syn-o">›</span> Opened{" "}
-                    <span className="syn-f">src/attention.rs</span> (142 lines)
+                    <span className="syn-o">›</span>{" "}
+                    <em>
+                      &ldquo;Which open paper ablates scaling? Queue the cited
+                      one in the background.&rdquo;
+                    </em>
                   </div>
                   <div className="code-card">
                     <div className="code-card-label">
-                      <span>src/attention.rs</span>
-                      <span>rust</span>
+                      <span>hoja ctl</span>
+                      <span>control socket</span>
                     </div>
-                    <span className="syn-k">pub fn</span>{" "}
-                    <span className="syn-f">scaled_dot_product</span>(q, k, v){" "}
-                    {"{"}
+                    <span className="syn-o">$</span> hoja{" "}
+                    <span className="syn-s">ctl search</span>{" "}
+                    <span className="syn-f">&quot;ablation&quot;</span>{" "}
+                    <span className="syn-o">--limit</span> 20{" "}
+                    <span className="syn-o">--json</span>
                     <br />
-                    &nbsp;&nbsp;<span className="syn-k">let</span> d_k = k.dim(-
-                    <span className="syn-o">1</span>){" "}
-                    <span className="syn-k">as</span>{" "}
-                    <span className="syn-f">f32</span>
-                    {";"}
+                    <span className="syn-o">$</span> hoja{" "}
+                    <span className="syn-s">ctl open</span>{" "}
+                    <span className="syn-f">1706.03762</span>{" "}
+                    <span className="syn-c"># queued as 1/2*</span>
                     <br />
-                    &nbsp;&nbsp;
-                    <span className="syn-c">
-                      {"// TODO: verify scaling against Eq (1)"}
-                    </span>
-                    <br />
-                    &nbsp;&nbsp;q.matmul(&amp;k.t()).div(d_k.sqrt()).softmax(-
-                    <span className="syn-o">1</span>).matmul(v)
-                    <br />
-                    {"}"}
+                    <span className="syn-o">$</span> hoja{" "}
+                    <span className="syn-s">ctl peek</span>{" "}
+                    <span className="syn-o">--text</span>
                   </div>
                   <div>
-                    <span className="syn-o">›</span> Drag a region on the left
-                    pane to copy a 2× PNG path
+                    <span className="syn-o">›</span> Queued{" "}
+                    <span className="syn-f">Attention Is All You Need</span>{" "}
+                    behind your active page. Press <kbd>]</kbd> when ready.
                   </div>
                 </div>
                 <div className="agent-footer">
-                  <span>OSC 52 ready</span>
-                  <span>Kitty Graphics</span>
+                  <span>HOJA_ANCHOR paired</span>
+                  <span>F cross-stack search</span>
                 </div>
               </div>
 
@@ -1096,7 +1196,7 @@ export function HojaExperience() {
                 </div>
               </div>
 
-              {/* Ch 4 right pane: the real CLI call that writes an isolated agent sidecar */}
+              {/* Ch 4 right pane: real human prompt + valid CLI call + real response shape */}
               <div
                 className="pane-right-layer"
                 ref={paneCh4Ref}
@@ -1107,81 +1207,100 @@ export function HojaExperience() {
                   <span className="syn-s">sidecar · applied</span>
                 </div>
                 <div className="agent-stream">
+                  <div>
+                    <span className="syn-o">›</span>{" "}
+                    <em>
+                      &ldquo;Mark key claim amber, caveats rose, and Eq 1
+                      sky.&rdquo;
+                    </em>
+                  </div>
                   <div className="annot-cmd">
                     <span className="syn-o">$</span> hoja{" "}
-                    <span className="syn-s">annot</span>{" "}
-                    <span className="syn-f">apply</span>{" "}
-                    <span className="syn-o">--active</span>{" "}
+                    <span className="syn-s">annot apply</span>{" "}
+                    <span className="syn-o">--active</span> -{" "}
                     <span className="syn-o">--by</span> fx{" "}
                     <span className="syn-o">--batch</span>{" "}
-                    <span className="syn-f">study-1</span>
+                    <span className="syn-f">study-1</span> &lt; marks.json
                   </div>
                   <div className="code-card">
                     <div className="code-card-label">
-                      <span>annotations/study-1.fx.json</span>
-                      <span>agent layer</span>
+                      <span>&lt;hash&gt;.fx.json</span>
+                      <span>isolated agent layer</span>
                     </div>
                     {"{"}
                     <br />
-                    &nbsp;&nbsp;<span className="syn-s">"applied"</span>:{" "}
-                    <span className="syn-o">4</span>,
+                    &nbsp;&nbsp;<span className="syn-s">&quot;ok&quot;</span>:{" "}
+                    <span className="syn-o">true</span>,{" "}
+                    <span className="syn-s">&quot;layer&quot;</span>:{" "}
+                    <span className="syn-s">&quot;fx&quot;</span>,
                     <br />
-                    &nbsp;&nbsp;<span className="syn-s">"layer"</span>:{" "}
-                    <span className="syn-s">"fx"</span>,
+                    &nbsp;&nbsp;<span className="syn-s">&quot;batch&quot;</span>
+                    : <span className="syn-s">&quot;study-1&quot;</span>,{" "}
+                    <span className="syn-s">&quot;dry_run&quot;</span>:{" "}
+                    <span className="syn-o">false</span>,
                     <br />
-                    &nbsp;&nbsp;<span className="syn-s">"marks"</span>:{" "}
-                    <span className="syn-o">2</span> underline,{" "}
-                    <span className="syn-o">2</span> note
+                    &nbsp;&nbsp;<span className="syn-s">&quot;added&quot;</span>
+                    : <span className="syn-o">[4 marks]</span>,{" "}
+                    <span className="syn-s">
+                      &quot;skipped_duplicates&quot;
+                    </span>
+                    : <span className="syn-o">0</span>
                     <br />
                     {"}"}
                   </div>
                   <div className="annot-keys">
-                    Press <kbd>k</kbd> to keep · <kbd>v</kbd> to hide agent
-                    marks · hoja skills get core
+                    Press <kbd>k</kbd> to keep · <kbd>v</kbd> to hide ·{" "}
+                    <span className="syn-f">
+                      npx skills add crafter-station/hoja
+                    </span>
                   </div>
                 </div>
                 <div className="agent-footer">
                   <span>human solid · agent dashed</span>
-                  <span>isolated sidecar</span>
+                  <span>never touches &lt;hash&gt;.json</span>
                 </div>
               </div>
 
-              {/* Ch 5 right pane: sample-math.md source (pays off the extracted Eq 1!) */}
+              {/* Ch 5 right pane: Obsidian literature note export + live watch */}
               <div
                 className="pane-right-layer pane-watch"
                 ref={paneWatchRef}
                 style={{ opacity: 0 }}
               >
                 <div className="agent-header">
-                  <span className="agent-name">sample-math.md</span>
-                  <span className="syn-s">saved · recompiled</span>
+                  <span className="agent-name">papers/attention.md</span>
+                  <span className="syn-s">obsidian · --watch</span>
                 </div>
                 <div className="agent-stream">
                   <div className="code-card">
                     <div className="code-card-label">
-                      <span>Markdown + LaTeX buffer</span>
-                      <span>fixtures/sample-math.md</span>
+                      <span>hoja annot export --obsidian</span>
+                      <span>0600 atomic</span>
                     </div>
-                    <span className="syn-o"># Attention Notes</span>
+                    <span className="syn-c">---</span>
                     <br />
-                    Scaled dot-product attention maps{" "}
+                    <span className="syn-s">title</span>: Attention Is All You
+                    Need
+                    <br />
+                    <span className="syn-s">exported</span>: 2026-11-30
+                    <br />
+                    <span className="syn-c">---</span>
+                    <br />
+                    <span className="syn-o">## Page 1</span>
+                    <br />
                     <span className="syn-m">
-                      $Q \in \mathbb{"{R}"}^{"{n \\times d_k}"}$
+                      $$\operatorname{"{Attention}"}(Q, K, V) =
                     </span>
-                    :
                     <br />
+                    &nbsp;&nbsp;
                     <span className="syn-m">
-                      $$\operatorname{"{Attention}"}(Q, K, V) = \operatorname
-                      {"{softmax}"}\!\left(\frac{"{QK^T}"}
-                      {"{\\sqrt{d_k}}"}\right) V$$
+                      \operatorname{"{softmax}"}(QK^T / \sqrt{"{d_k}"}) V$$
                     </span>
-                    <br />
-                    <span className="syn-o">## Multi-Head Attention</span>
                   </div>
                 </div>
                 <div className="agent-footer">
-                  <span>cmarker + mitex</span>
-                  <span>hoja sample-math.md --watch</span>
+                  <span>cmarker + mitex · 98ms</span>
+                  <span>--watch</span>
                 </div>
               </div>
             </div>
@@ -1236,6 +1355,16 @@ export function HojaExperience() {
               aria-label="Live WebGL2 OKLab ink transfer rendering of the arXiv paper and live Markdown sheet"
             />
           )}
+
+          {/* Ch 2: color-coded ; link-hint chips pinned to citation UV */}
+          <div className="hint-layer" ref={hintLayerRef} aria-hidden="true">
+            <div className="hint-chip hint-chip-sky" ref={hintSkyRef}>
+              a · [1]
+            </div>
+            <div className="hint-chip hint-chip-mint" ref={hintMintRef}>
+              A · arXiv:1706.03762
+            </div>
+          </div>
 
           {/* Ch 4: solid human bar, dashed agent underline, hollow agent badge */}
           <div className="annot-layer" ref={annotLayerRef} aria-hidden="true">
@@ -1320,20 +1449,17 @@ export function HojaExperience() {
                 );
               })}
               <span className="install-tabs-meta" aria-hidden="true">
-                v0.2.1 · MIT
+                v{VERSION} · MIT
               </span>
             </div>
 
             {(() => {
-              const activeChannel =
-                INSTALL_CHANNELS.find((c) => c.id === installChannel) ??
-                INSTALL_CHANNELS[0];
               const rows: InstallCommand[] = [
                 {
                   id: `install-${activeChannel.id}`,
                   cmd: activeChannel.cmd,
                   note: activeChannel.note,
-                  render: activeChannel.render,
+                  render: renderInstallChannel(activeChannel.id),
                 },
                 ...POST_INSTALL_COMMANDS,
               ];
@@ -1377,22 +1503,6 @@ export function HojaExperience() {
           >
             {copyStatus}
           </p>
-
-          <nav className="finale-links" aria-label="Project links">
-            <Link href="/docs">Docs</Link>
-            <Link href="/about">About &amp; FAQ</Link>
-            <a
-              href="https://github.com/crafter-station/hoja"
-              target="_blank"
-              rel="noreferrer"
-            >
-              GitHub
-            </a>
-            <a href="https://crafter.run" target="_blank" rel="noreferrer">
-              Crafter Station
-            </a>
-            <span>MIT License · v0.2.1</span>
-          </nav>
         </section>
       </div>
     </div>

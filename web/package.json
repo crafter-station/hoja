@@ -4,11 +4,12 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack --port 3456",
-    "build": "next build",
+    "build": "bun run generate:llms && next build",
     "start": "next start --port 3456",
+    "generate:llms": "bun run scripts/generate-llms.ts",
     "test": "bun test",
-    "lint": "biome check src",
-    "format": "biome check --write src"
+    "lint": "biome check src scripts",
+    "format": "biome check --write src scripts"
   },
   "dependencies": {
     "gsap": "3.15.1",

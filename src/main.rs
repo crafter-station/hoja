@@ -46,7 +46,7 @@ use crate::annot_cli::CliExit;
 #[command(
     name = "hoja",
     version,
-    about = "Terminal PDF, paper, and LaTeX reader",
+    about = "Terminal reader for PDFs, arXiv papers, web articles, EPUB, Typst, and LaTeX built for you and your coding agent",
     subcommand_precedence_over_arg = true
 )]
 struct Cli {

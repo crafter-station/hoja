@@ -1,7 +1,7 @@
 {
   "name": "@crafter/hoja",
   "version": "0.2.1",
-  "description": "Theme-aware terminal PDF, paper, and LaTeX reader for Ghostty and Rex",
+  "description": "Terminal reader for PDFs, arXiv papers, web articles, EPUB, Typst, and LaTeX built for you and your coding agent",
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -13,12 +13,18 @@
   ],
   "keywords": [
     "pdf",
+    "epub",
+    "typst",
     "latex",
     "terminal",
     "kitty",
     "ghostty",
     "rex",
     "arxiv",
+    "obsidian",
+    "coding-agent",
+    "claude-code",
+    "codex",
     "cli"
   ],
   "homepage": "https://hoja.crafter.run",

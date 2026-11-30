@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  Theme-aware terminal reader for PDFs, papers, web articles, EPUB books, and Typst or LaTeX source in Ghostty and Rex.<br />
-  Pixel-exact pages, continuous scroll, OKLab ink transfer, link hints that open citations inside your stack, layered human and agent annotations, cross-stack search, and one-drag handoff to your coding agent.
+  Terminal reader for PDFs, arXiv papers, web articles, EPUB, Typst, and LaTeX built for you and your coding agent, in Ghostty and Rex.<br />
+  Pixel-exact pages, continuous scroll, OKLab ink transfer, link hints that open citations inside your stack, layered human and agent annotations, cross-stack search, Obsidian export, and one-drag handoff to Claude Code, Codex, or fx.
 </p>
 
 ```sh
@@ -27,6 +27,7 @@ hoja annot add paper.pdf --by fx -p 1 --match "self-attention" --color amber
 hoja annot export --active --obsidian -o lit-note.md
 hoja ctl open ./related-paper.pdf   # push a paper beside the reader, no focus stolen
 hoja ctl search "scaled dot-product" # search every open paper in the stack
+npx skills add crafter-station/hoja # teach Claude Code, Codex, or fx how to use hoja
 hoja skills get core                # serve the embedded agent playbook
 hoja rex install                    # add Hoja actions to Rex's Cmd+Shift+P palette
 ```
@@ -69,8 +70,9 @@ bun add -g @crafter/hoja
 Then initialize PDFium and verify your terminal:
 
 ```sh
-hoja setup      # downloads and SHA-256 verifies pinned libpdfium into the cache dir
-hoja doctor     # checks Kitty graphics, OSC 10/11 theme, libpdfium, tectonic, and typst
+hoja setup                           # downloads and SHA-256 verifies pinned libpdfium into the cache dir
+hoja doctor                          # checks Kitty graphics, OSC 10/11 theme, libpdfium, tectonic, typst, and tmux
+npx skills add crafter-station/hoja  # install the hoja agent skill for Claude Code, Codex, or fx
 ```
 
 Optional tools for source front doors:

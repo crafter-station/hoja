@@ -1,180 +1,479 @@
-# hoja: Full Reference (`llms-full.txt`)
+# hoja — Full Technical Reference for LLMs
 
-Canonical site: https://hoja.crafter.run
-Documentation: https://hoja.crafter.run/docs
-Source repository: https://github.com/crafter-station/hoja
-Author: Railly Hugo (https://www.railly.dev)
-Organization: Crafter Station (https://crafter.run)
-License: MIT
-Current release: v0.2.1
-Platforms: macOS, Linux (terminals supporting the Kitty Graphics Protocol, tested on Ghostty and Rex)
+> Terminal reader for PDFs, arXiv papers, web articles, EPUB, Typst, and LaTeX built for you and your coding agent, in Ghostty and Rex.
 
-## Problem solved
+- Canonical URL: https://hoja.crafter.run
+- Repository: https://github.com/crafter-station/hoja
+- License: MIT
+- Version: 0.2.1
+- Updated: 2026-11-30
+- Compact index: https://hoja.crafter.run/llms.txt
 
-Terminal PDF readers that convert PDFs to Markdown mangle dense LaTeX equations, fraction bars, radicals, and nested subscripts. Existing graphical terminal PDF viewers rely on AGPL-3.0 MuPDF or naive RGB inversion that turns red plots cyan and corrupts photographs, and none combine a built-in workflow to crop an equation straight into an adjacent coding agent split pane, write annotations that an agent and a human share without fighting over the same file, or live-watch Markdown/LaTeX notes.
+## Install & Agent Skill
 
-## Inputs
+- curl: `curl -fsSL https://hoja.crafter.run/install.sh | sh` (macOS · Linux)
+- brew: `brew install crafter-station/tap/hoja` (Homebrew)
+- bun: `bun add -g @crafter/hoja` (Bun · MIT)
+- npm: `npm install -g @crafter/hoja` (npm · MIT)
+- cargo: `cargo install hoja` (crates.io · MIT)
+- Agent skill (Claude Code, Codex, fx): `npx skills add crafter-station/hoja`
 
-- Any local PDF by path, including books, technical docs, slide decks, mixed page sizes, and full-bleed covers.
-- Remote `http(s)` PDF URLs, validated by their `%PDF-` header before rendering and capped at 512 MiB per download.
-- Password-protected PDFs via `--password <secret>` or the `HOJA_PDF_PASSWORD` environment variable.
-- arXiv IDs and arXiv URLs (for example `1706.03762` or `https://arxiv.org/abs/1706.03762`).
-- Remote HTML articles (`hoja https://example.com/post`), fetched, converted to Markdown, compiled through sandboxed Typst, and cached with their `<title>`. Extraction prefers `defuddle` on `PATH` and falls back to a built-in pure-Rust HTML-to-Markdown extractor; `HOJA_DEFUDDLE=0` forces the built-in path.
-- EPUB books (`hoja book.epub`), unpacked in memory with zip-bomb, zip-slip, XML entity, and DRM guards, then rendered through the same Typst pipeline.
-- `.typ` files compiled with `typst compile --root`, live reload with `--watch`.
-- `.tex` files compiled through `tectonic`.
-- `.md` files with LaTeX math (`$...$`, `$$...$$`) compiled through `typst` (`cmarker` + `mitex`).
+## Architecture Summary
 
-## Core architecture
+- **Renderer:** `pdfium-render` (Apache/BSD, MIT-compatible) downloaded and SHA-256 verified by `hoja setup` into `~/.cache/hoja/lib`, presented over the Kitty Graphics Protocol.
+- **OKLab theme transfer (`src/recolor.rs`):** Queries terminal `bg` and `fg` via OSC 10/11, classifies pages via border-ring histogram (`LightPaper`, `Dark`, `Chromatic`, `MidGray`, `Busy`), maps neutral lightness through a 64^3 OKLab LUT (~2.1 ms warm), gates chromatic strokes with `smoothstep(0.03, 0.08, hypot(a, b))`, clamps sRGB gamut via 8-step binary search, masks embedded raster photos under 75% of page area, and leaves dark/chromatic/busy slides untouched.
+- **Virtualized 100+ FPS GPU scroll (`src/reader.rs`):** StripLayout point geometry + bounded 8-page LRU `PageCache` + double-buffered 3x GPU strips slid with Kitty `a=p` crops in ~0.05 ms/frame. `D` or `--perf` shows live FPS, frame time, and Kitty transport (`gpu`, `shm`, `tmp`, `dir`).
+- **Front doors (`src/source.rs`, `src/web_article.rs`, `src/epub.rs`, `src/compile.rs`):** Local PDF, remote `%PDF-` URL (512 MiB cap, query tokens stripped), password-protected PDF in memory, arXiv ID/URL, HTML web articles (`defuddle` or built-in pure-Rust extractor -> sandboxed Typst with `raw-typst: false` and `--root`), EPUB books (in-memory unpack with zip-bomb, zip-slip, XML entity, and DRM guards -> sandboxed Typst), `.typ` (`typst compile --root`), `.tex` (`tectonic`), and `.md` with `$...$`/`$$...$$` math (Typst `cmarker` + `mitex`, ~100 ms warm).
+- **Link hints & citations (`src/hints.rs`, `src/links.rs`, `src/fetch_worker.rs`):** `;` labels visible PDF links and plain-text `arXiv:YYMM.NNNNN` mentions (`sky` internal, `mint` arXiv/PDF/article, `amber` external browser). Lowercase `a-z` opens in place; uppercase `A-Z`, `Shift+Click`, or `Alt+Click` fetches in a background worker and displays an unseen `1/2*` badge. `Backspace` walks history across documents.
+- **Multi-document stack (`src/shelf.rs`):** One lazy stack per git root (20+ PDFs boot in ~450 ms with human titles). `b` switches, `[`/`]` or `H`/`L` walk, `'` swaps back, `x` closes, `S` toggles `2up` spread (160+ cols), `B` toggles wide rail (140+ cols), `F` searches every open document, `T` shows stack annotations.
+- **Agent control plane (`src/ctl.rs`, `hoja ctl`):** Each reader binds `<cache>/hoja/run/<pid>.sock`. Supports `ls`, `status`, `open` (background default, `--focus` opt-in), `switch`, `close`, `goto`, `peek` (`--text` / `--png`), and `search` (`--limit 1..=200`, `--json`). Rex splits export `HOJA_ANCHOR` for automatic pane pairing.
+- **Layered annotations (`src/annotations.rs`, `src/annot_cli.rs`):** Human layer `<hash>.json` (TUI only) + isolated per-agent sidecars `<hash>.<agent>.json` with exclusive `flock` on `<hash>.lock`. CLI rejects `--by human`. Human marks render solid; agent marks render dashed with hollow badges. `k` promotes an agent mark to human; `v` toggles agent visibility.
+- **Obsidian export (`hoja annot export --obsidian`):** YAML frontmatter, page-grouped quotes and notes, Obsidian-safe escaping, `--include-agent`, atomic `0600` writes via `-o`, refuses overwrite without `--force`.
+- **2x equation handoff (`src/handoff.rs`):** SNIP drag or `y`/`@` writes 2x paper-ink `region.png` (capped at 3600 px full-page width), `selection.md`, and `meta.json` under `~/.cache/hoja/handoff/` and copies path via OSC 52 + `pbcopy`.
+- **tmux & portable storage (`src/kitty.rs`, `src/paths.rs`):** Automatic `\x1bPtmux;...` APC wrapping inside `tmux` (requires `tmux set -g allow-passthrough on`). `HOJA_DATA_DIR` moves `annotations/`, `state/`, and `stacks/` into one absolute `0700` directory (sockets stay in cache).
 
-- **Renderer:** `pdfium-render` (downloaded and SHA-256 verified by `hoja setup` into `~/.cache/hoja/lib`), presented over the Kitty Graphics Protocol.
-- **OKLab theme transfer (`src/recolor.rs`):** Detects terminal `bg` and `fg` via OSC 10/11, estimates neutral `paper_l` and `ink_l` per page, transfers lightness along the OKLab neutral axis through a 64^3 LUT, gates chromatic strokes with `smoothstep(0.03, 0.08, hypot(a, b))`, and clamps out-of-gamut colors with an 8-step binary chroma search. Embedded raster photos under 75% of page area are masked; full-page scans still recolor cleanly. Dark, chromatic, or busy pages are detected and kept uncropped and unrecolored.
-- **Continuous scroll (`src/reader.rs`):** The document scrolls as one continuous vertical stream with visible page dividers by default; `c` toggles single-page mode. Arrow keys and the wheel move by pixels and never jump abruptly, `d` / `u` move by half a viewport, `space` / `PageDown` jump to the next page top, and `shift+space` / `PageUp` / `shift+tab` return to the current page top and then the previous page. Scrolling stays above 100 FPS through three virtualization layers: StripLayout point geometry, a bounded 8-page LRU `PageCache`, and double-buffered 3x GPU strips pre-composited on a background worker thread. Scrolling slides the active texture with Kitty `a=p` crops in about 0.05 ms per frame, and `D` or `--perf` shows a live FPS, frame time, and transport HUD tagged `gpu`, `shm`, `tmp`, or `dir`.
-- **Navigation and search (`src/layout.rs`, `src/reader.rs`):** `fit-w` / `fit-p`, zoom around the viewport center (`+` or `=` / `-` / `0`), horizontal pan when zoomed, full-text search with pixel highlights across visible pages (`/`, then `n` / `N`, `Esc` clears), an outline modal with live filter (`o`), `;` link hints, `F` cross-stack search, `S` for a side-by-side `2up` spread on wide terminals, `backspace` history that spans documents, and persisted per-document session state.
-- **Quit semantics:** `Esc` clears an active search or closes the current modal and never quits. `q` and `Ctrl+C` quit and save reading position, view mode, zoom, fit, crop, and ink.
-- **Auto-crop:** Computes ink bounds per page-size group while ignoring single-page arXiv margin stamps, so narrow split panes lose publication whitespace instead of legibility.
-- **Layered annotations (`src/annotations.rs`):** Every document has a `human` layer written only by the TUI plus one layer per agent slug. Layers are separate JSON sidecars, so a CLI write can never touch human marks. Human marks render solid; agent marks render with dashed underlines (`dashed`) and hollow badges (`hollow_badge`). `v` toggles agent layer visibility and `T` shows annotations across the whole stack. `promote_to_human` backs the drawer's `k` key, which keeps an agent mark inside the human layer.
-- **Annotation drawer and help (`src/reader.rs`, `src/ui.rs`):** `t` or `A` opens the drawer (`↑` `↓` / `j` `k` move, `g` / `G` first/last, `Enter` jump, `e` edit, `dd` delete, `u` undo, `k` keep agent mark, `a` filter by author, `y` export Markdown, `/` filter, `Esc` / `t` / `q` close). `?` opens the help overlay.
-- **Document stack (`src/shelf.rs`):** One lazy stack per repo, keyed by the git root, stored under `<cache>/hoja/stacks/<key>.json` with a `recent.json` history capped at 30 entries; 20+ PDFs boot in about 450 ms with human titles extracted from PDF metadata or page-1 typography. `b` opens the switcher, `'` jumps to the last document, `[` / `]` or `H` / `L` move through the stack, `x` closes the current document, `T` reads annotations across the whole stack, and `B` toggles the wide rail at 140 columns (it hides below 130).
-- **Agent control plane (`src/ctl.rs`, `hoja ctl`):** Each reader publishes a control socket under `<cache>/hoja/run/<pid>.sock` and registers itself in the run directory. `hoja ctl` resolves a reader by `--pid`, `--block`, repo root, or recency, then sends `open`, `switch`, `close`, `goto`, `peek`, and `status` requests. Rex splits export `HOJA_ANCHOR`, so the plugin and `hoja ctl` find the reader anchored to the agent pane.
-- **Embedded agent skills (`src/skills.rs`, `hoja skills`):** `core`, `annotate`, and `rex` are compiled into the binary with `include_str!`, so `hoja skills get core --full` always matches the installed version on every install channel. `HOJA_SKILLS_DIR` can add or override `<name>/SKILL.md` skills at runtime.
-- **Agent handoff (`src/handoff.rs`):** Dragging a `SNIP` box hands off the selection and pressing `y` / `@` hands off the visible portion of the center page. Both render at 2x density in crisp paper ink with the full-page width capped at 3600 px, write `region.png`, `selection.md`, and `meta.json` under `~/.cache/hoja/handoff/<timestamp>-p<N>/`, prune older bundles past 50, and emit an OSC 52 clipboard sequence (plus `pbcopy` on macOS).
-- **Live source compilation (`src/compile.rs`):** Markdown with `$...$` and `$$...$$` compiles through `typst` (`@preview/cmarker:0.1.10` + `@preview/mitex:0.2.7` + `New Computer Modern`); `.tex` compiles through `tectonic`; `.typ` compiles directly with `typst compile --root`. All three enter the same viewer with `--watch`.
-- **Front doors (`src/source.rs`, `src/web_article.rs`, `src/html_md.rs`, `src/epub.rs`):** A remote `http(s)` URL is sniffed by content: `%PDF-` opens as a PDF, HTML converts to Markdown (via `defuddle` on `PATH`, otherwise the built-in extractor) and compiles through sandboxed Typst with `raw-typst: false`, a scratch `--root`, and a MiTeX math guard, then caches as a PDF with a `<title>` sidecar under `<cache>/hoja/url`. EPUB books are read from memory through a central-directory parser with entry, total-size, and decompression-ratio caps, path traversal checks, XML entity guards, and DRM detection, then rendered through the same Typst pipeline into `<cache>/hoja/epub`.
-- **Link hints and citation browsing (`src/hints.rs`, `src/links.rs`, `src/fetch_worker.rs`, `src/history.rs`, `src/burst.rs`):** `;` labels visible link rects and plain-text `arXiv:YYMM.NNNNN` mentions with prefix-free hint labels (`a`, `s`, `d`, ... then `aa`, `as`, ...) painted as bitmaps over the page. Chips are color-coded by target: `sky` for internal jumps, `mint` for arXiv, PDF, and web article targets, `amber` for external web pages. Lowercase input or a click opens the target in place; uppercase input, `Shift+Click`, or `Alt+Click` hands the target to a background worker so the active document keeps its frames, and an unseen counter (`1/2*`) marks the document when it lands. History entries back `Backspace` inside a document and across the stack.
-- **Cross-stack search (`src/ctl.rs`, `src/doc.rs`, `src/main.rs`):** `F` in the reader searches every document in the stack and `Enter` jumps into a hit. `hoja ctl search <QUERY> [--limit N] [--json]` sends the same request over the control socket with a longer timeout, clamps `--limit` to 1..=200, rejects an empty or 200+ character query, and returns `hits` with stack index, display title, page, and snippet, plus `truncated` and `searched_docs` inside one bounded control frame.
-- **Obsidian export (`hoja annot export`):** `--obsidian` adds YAML frontmatter with title, document key, and export date, groups quotes and notes by page, and escapes Markdown and Obsidian metacharacters. `--include-agent` appends agent layers under their own heading. `-o` writes atomically with mode `0600` through a temp file plus rename, refuses symlinks and directories at the destination, and never replaces an existing file without `--force`.
-- **Portable data dir (`src/paths.rs`):** `HOJA_DATA_DIR` moves `annotations/`, `state/`, and `stacks/` into one directory. The resolver requires an absolute path, rejects `~` and `..`, caps the value at 1024 bytes, creates the tree with mode `0700`, and refuses a directory that the current user does not own or that is group or world writable. Control sockets stay in the cache because Unix socket paths are length limited.
-- **Terminal ergonomics (`src/kitty.rs`, `src/modes.rs`, `src/ui.rs`):** Inside `tmux`, every graphics frame is wrapped in the `\x1bPtmux;...` APC passthrough sequence, and `hoja doctor` reports the `allow-passthrough` setting with the fix. `S` toggles a side-by-side `2up` spread in continuous view on terminals at 160 columns or wider, persisted per document. Rapid `Space`, `PageDown`, `PageUp`, `g`, and `G` repeats are deferred inside a short burst, so intermediate PDFium renders are skipped and the page rasterizes once scrolling settles.
-- **Rex terminal plugin (`src/rex.rs`, `lua/hoja/init.lua`):** `hoja rex install` registers 6 Cmd+Shift+P palette actions (`Hoja: Open PDF / Paper / File`, `Hoja: Open Side-by-Side (New Split)`, `Hoja: Watch File (Live LaTeX / Markdown)`, `Hoja: Open arXiv Paper or PDF URL`, `Hoja: Switch Document`, `Hoja: Doctor`). Open actions reuse the reader anchored to the pane through `hoja ctl open --focus` before falling back to a new split, and pass `HOJA_ANCHOR` to every split they create.
+## Verified Commands
 
-## Annotation storage
+- `hoja setup` : Download and SHA-256 verify pinned libpdfium
+- `hoja doctor` : Verify Kitty graphics, OSC 10/11, pdfium, tectonic, typst, tmux
+- `hoja 1706.03762` : Fetch and read an arXiv paper in your terminal theme
+- `hoja document.pdf` : Open any local PDF, slide deck, or book
+- `hoja https://example.com/post` : Extract a web article and render through sandboxed Typst
+- `hoja book.epub` : Unpack an EPUB in memory and render through Typst
+- `hoja secret.pdf --password 'hunter2'` : Open a password-protected PDF in memory
+- `hoja sample-math.md --watch` : Live-compile Markdown with LaTeX math through Typst + MiTeX
+- `hoja paper.tex --watch` : Live-compile LaTeX via tectonic without losing scroll
+- `hoja notes.typ --watch` : Live-compile Typst source with --root on save
+- `hoja 1706.03762 --text --page 4` : Extract page text headlessly for an agent
+- `hoja 1706.03762 --png --page 4 --output /tmp/page4.png --width 2400` : Render a 2x page PNG headlessly for dense math or figures
+- `hoja ctl ls --json` : List live hoja readers with pid, stack, anchor, and active title
+- `hoja ctl open 2305.10601` : Push a cited paper into the live stack without stealing focus
+- `hoja ctl peek --text` : Read the page currently on screen without moving the reader
+- `hoja ctl peek --png --output /tmp/live.png` : Capture the visible page as PNG without stealing focus
+- `hoja ctl search "ablation" --limit 20 --json` : Search every open document in the stack from the agent pane
+- `hoja ctl goto --page 7` : Jump the active document to a specific page
+- `hoja annot ls --active --by human` : Inspect human highlights and notes on the active paper
+- `hoja annot add --active --by fx --page 3 --match "scaled dot-product attention" --color mint` : Write one highlight into an isolated agent layer
+- `hoja annot apply --active - --by fx --batch study-1 < marks.json` : Apply an atomic color-coded study guide batch in one repaint
+- `hoja annot export --active --obsidian --include-agent --output papers/attention.md` : Export highlights and notes to an Obsidian literature note
+- `hoja annot clear --active --by fx` : Remove an agent layer while keeping human highlights untouched
+- `hoja skills get core --full` : Read the embedded playbook shipped inside the installed binary
+- `hoja rex install` : Install Rex Cmd+Shift+P palette actions with HOJA_ANCHOR wiring
 
-```text
-~/Library/Application Support/hoja/annotations/   # macOS annotations
-~/.local/share/hoja/annotations/                  # Linux annotations
-~/Library/Caches/hoja                            # macOS cache (libpdfium, downloads, stacks, handoff)
-~/.cache/hoja                                    # Linux cache (libpdfium, downloads, stacks, handoff)
+## Embedded Playbook: core
+
+---
+name: core
+description: Read and drive hoja from a coding agent. Load when you need to open a PDF, arXiv paper, encrypted PDF, remote PDF URL, web article, EPUB book, Typst file, Markdown or LaTeX source, extract page text or page PNGs headlessly, search every open document, write highlights as your own agent layer with hoja annot, export a literature note for Obsidian, or drive a live hoja reader with hoja ctl.
+---
+
+# hoja core
+
+`hoja` is a terminal reader for PDFs, papers, web articles, EPUB books, Typst files, and LaTeX or Markdown source. Humans read in Ghostty or Rex. Agents use the same binary: `--text` and `--png` are headless, `hoja annot` writes your own annotation layer next to the human layer, and `hoja ctl` drives a live reader without stealing focus.
+
+Prefer CLI reads over asking the human to paste content.
+
+## 1. Open something
+
+```sh
+hoja paper.pdf                        # local PDF
+hoja 1706.03762                       # arXiv ID, cached locally, resumes last page
+hoja arxiv.org/abs/1706.03762         # arXiv URL
+hoja https://example.com/deck.pdf     # remote PDF, validated by its %PDF- header
+hoja https://example.com/post         # web article, converted and compiled by Typst
+hoja book.epub                        # EPUB book, unpacked in memory
+hoja secret.pdf --password 'hunter2'  # encrypted PDF (or HOJA_PDF_PASSWORD)
+hoja notes.md --watch                 # Markdown with $...$ and $$...$$ math, live reload
+hoja paper.tex --watch                # LaTeX via tectonic, live reload
+hoja notes.typ --watch                # Typst file, compiled with --root, live reload
+hoja paper.pdf --paper                # original paper colors instead of the terminal theme
 ```
 
-```text
-<hash>.json            # human layer, written only by the TUI
-<hash>.<agent>.json    # one file per agent layer
-<hash>.md              # Markdown export
-<hash>.lock            # per-layer write lock
+A web article uses `defuddle` when it is installed and a built-in HTML-to-Markdown extractor otherwise; set `HOJA_DEFUDDLE=0` to force the built-in path. Articles and EPUB books need `typst` on `PATH`.
+
+If pdfium is missing on a fresh machine, run `hoja setup` once. `hoja doctor` prints graphics, theme, libpdfium, tectonic, typst, and tmux passthrough status.
+
+## 2. Read headlessly
+
+```sh
+hoja paper.pdf --text                                 # every page, each prefixed with "--- page N ---"
+hoja paper.pdf --text -p 4                            # one page
+hoja paper.pdf --png -p 4 -o /tmp/p4.png              # 1600px wide page PNG
+hoja paper.pdf --png -p 3 -o /tmp/p3.png --width 2400 # about 2x, good for equations and figures
 ```
 
-`<hash>` is 16 hex characters derived from the document key. In the drawer, `y` writes `<hash>.md` beside the layer files. Exports up to 32 KiB copy the Markdown itself to the clipboard via OSC 52 (plus `pbcopy` on macOS); larger exports copy the exported file path instead.
+`--text` is the fast path for search, quoting, and summarizing. `--png` is the fast path for figures, tables, and dense equations that text extraction mangles. Both work with no reader running and no TTY.
 
-Set `HOJA_DATA_DIR` to an absolute, private directory to relocate the mutable tree into one place for dotfiles, iCloud, or git sync:
+## 3. Write your own annotations
 
-```text
-<root>/annotations/   # layers, exports, locks
-<root>/state/         # reading position and view state
-<root>/stacks/        # per-repo stacks and recent history
+Every document has a human layer and one layer per agent. `--by <slug>` selects your layer, and the CLI can never write to `human`.
+
+```sh
+hoja annot add paper.pdf --by fx -p 1 --match "we only train on the WMT 2014 English-to-German dataset" --color amber
+hoja annot ls paper.pdf --by agent        # what every agent marked
+hoja annot ls paper.pdf --json            # machine readable items
+hoja annot export paper.pdf --obsidian -o note.md   # literature note, YAML frontmatter
+hoja annot clear paper.pdf --by fx        # remove your own marks
 ```
 
-The directory must be absolute, without `~` or `..`, owned by you, and not group or world writable (`chmod 700`). hoja creates missing levels with mode `0700`. Sockets and caches stay under the platform cache directory.
+`hoja annot export` turns one document into a single Markdown note: page-grouped quotes, Obsidian-safe escaping, `--include-agent` to append agent layers, atomic `0600` writes with `-o`, and `--force` before replacing an existing file.
 
-## Agent annotation commands
+Targets resolve like the reader: a path, arXiv ID or URL, remote PDF URL, `--active` for the document the human is looking at, or nothing for the active document. Read the full playbook before writing a study guide:
 
-`--by <slug>` selects the agent layer and is required on `add`, `apply`, `rm`, `note`, and `clear`. Slugs are lowercase letters, digits, `-`, and `_`, start with a letter, and are at most 32 characters; an `agent:` prefix is stripped. `--by human` is rejected because the CLI cannot write the human layer.
-
-- `hoja annot ls [TARGET] [--active] [--stack] [--by human|agent|<slug>] [-p <N>] [--json] [--md]`
-- `hoja annot add [TARGET] [--active] --by <slug> [--style highlight|underline] [--color amber|mint|sky|rose] [--note TEXT] [--batch ID] [-p <N>] [--match PHRASE] [--occurrence K] [--all] [--from PHRASE --to PHRASE] [--rect x0,y0,x1,y1] [--password PASS] [--dry-run] [--json]`
-- `hoja annot apply [TARGET] [FILE_OR_DASH] [--active] --by <slug> [--batch ID] [--password PASS] [--dry-run] [--json]` where `-` reads the batch from stdin
-- `hoja annot rm [TARGET] [--active] --by <slug> <ID>... [--json]`
-- `hoja annot note [TARGET] [--active] --by <slug> <ID> <TEXT> [--json]`
-- `hoja annot clear [TARGET] [--active] --by <agent|slug> [--batch ID] [--json]`
-- `hoja annot export [TARGET] [--active] [--obsidian] [-o PATH] [--include-agent] [--force] [--json]`
-
-Exactly one geometry source is required per mark: `--match`, `--from` with `--to`, or `--rect`. `--all` and `--occurrence` cannot be combined. A missing phrase exits `3` with the closest page text; a repeated phrase exits `4` with every match and its 1-based `occurrence`.
-
-`annot ls --json` for one document returns `{"doc", "count", "items": [...]}`; for several documents it returns `{"count", "docs": [{"doc", "count", "items"}]}`. Each item is:
-
-```json
-{
-  "id": 1,
-  "ref": "fx:1",
-  "page": 1,
-  "kind": "highlight",
-  "style": "underline",
-  "author": "fx",
-  "color": "rose",
-  "batch": "study-1",
-  "rect": [0.4382, 0.1269, 0.5605, 0.1435],
-  "rects": [[0.4382, 0.1269, 0.5605, 0.1435]],
-  "quote": "scholarly works",
-  "note": "",
-  "created_ms": 1795932952758,
-  "updated_ms": 1795932952758
-}
+```sh
+hoja skills get annotate
 ```
 
-`add` and `apply` return `{"ok", "doc", "layer", "batch", "dry_run", "added": [...], "skipped_duplicates"}`, `rm` returns `{"ok", "doc", "layer", "removed": [ids]}`, `note` returns `{"ok", "doc", "layer", "item"}`, and `clear` returns `{"ok", "doc", "layers", "batch", "removed"}`. `export` returns `{"state_key", "title", "annotations", "markdown"}` on stdout, or `{"ok", "path", "state_key", "annotations", "bytes"}` when `-o` writes a file.
+## 4. Drive a live reader
 
-Batches are a JSON array or `{"items": [...]}` where each item takes `op` (`add`, `note`, `highlight`, `underline`), `page`, `match`, `from`, `to`, `rect`, `color`, `style`, `note`, `batch`, `occurrence`, `all`, and `kind`. Unknown keys are rejected. A batch is all or nothing, and a failing item reports its 0-based `index`.
+A reader running in a pane exposes a control socket, so `hoja ctl` can push documents next to the human without moving their focus.
 
-Failures print `{"ok": false, "error", "message"}` on stdout in `--json` mode, where `error` is `error`, `no_match`, `ambiguous`, or `no_live_reader`, with `candidates`, `matches`, or `index` as applicable.
+```sh
+hoja ctl ls                          # live readers
+hoja ctl status                      # stack, anchor, doc count, active title
+hoja ctl open ./paper.pdf            # add in the background
+hoja ctl open ./paper.pdf --focus    # add and focus, only when the human asked to see it
+hoja ctl open 1706.03762 -p 3        # add and land on page 3
+hoja ctl switch 2                    # 1-based index or title substring
+hoja ctl goto --page 7               # jump the active document
+hoja ctl peek --text                 # active page as text
+hoja ctl peek --png -o /tmp/live.png
+hoja ctl search "scaled dot-product" # search every open document in the stack
+hoja ctl search "ablation" --json    # hits with title, page, snippet; bounded payload
+hoja ctl close 2
+```
 
-## Control plane commands
+`ctl search` is the fastest way to find a phrase without knowing which document holds it: the reply carries `hits` with the stack index, display title, page, and snippet for each match, plus `truncated` and `searched_docs` when the result was cut. An empty query or a query over 200 characters exits `1`, and `--limit` clamps to 1 through 200.
 
-- `hoja ctl ls [--json]` lists live readers; human output is `pid  stack  active title  doc count  repo root`, and `--json` returns `pid`, `socket`, `stack_key`, `stack_name`, `repo_root`, `cwd`, `rex_block`, `anchor_block`, `active_title`, `doc_count`, `started_ms`, `last_focus_ms`. No readers exits `0`.
-- `hoja ctl status [--pid <PID>] [--block <BLOCK>] [--json]`
-- `hoja ctl open <TARGET> [--focus] [-p <N>] [--find <PHRASE>] [--by <AUTHOR>]`
-- `hoja ctl switch <QUERY>` where `QUERY` is a 1-based index or title substring
-- `hoja ctl close [QUERY]` closes one document, or the active one
-- `hoja ctl goto --page <N> [--y <FRAC>] [--doc <DOC>]`
-- `hoja ctl peek (--text | --png -o <PATH>)`
-- `hoja ctl search <QUERY> [--limit <N>] [--json]` searches every document in the reader's stack and returns `hits` with stack index, display title, page, and snippet, plus `truncated` and `searched_docs`; `--limit` clamps to 1..=200
+Readers started by the Rex plugin carry `HOJA_ANCHOR`, the id of the pane that launched them. Load the rex skill for that workflow:
 
-Commands that need a reader exit `3` with `error: "no_live_reader"` when none matches, and `1` when the reader rejects the request or the search query is empty, longer than 200 characters, or malformed. `ctl open` without `--focus` adds the document in the background and marks it with a `*` badge until the human reads it.
+```sh
+hoja skills get rex
+```
 
-## Skills and CLI reference
+## 5. Troubleshooting
 
-- `hoja skills list [--json]` lists non-hidden skills, `hoja skills get <name> [--full] [--all] [--json]` prints one skill body.
-- `hoja skills get core --full` prints the complete flag surface, payload schemas, and storage map.
-- `hoja skills get annotate` prints the study guide playbook with color and style conventions.
-- `hoja skills get rex` prints the Rex workflow for driving the reader from an agent pane.
+| Symptom | Fix |
+| --- | --- |
+| `libpdfium not found` | `hoja setup` (Homebrew bundles it, `cargo install` does not) |
+| Blank, blurry, or garbled pages | `hoja doctor`, check the Kitty graphics row, retry with `--paper` |
+| Wrong colors | `hoja doctor` prints the detected OSC 10/11 colors and mode 2031 support |
+| `.md` math does not render | install `typst` |
+| `.tex` does not compile | install `tectonic` |
+| `.typ` does not render | install `typst` and check `hoja doctor` |
+| web article opens empty | install `typst`; articles compile through it. Set `HOJA_DEFUDDLE=0` to skip `defuddle` and use the built-in extractor |
+| EPUB fails to open | DRM-protected books are rejected on purpose |
+| graphics do not show inside tmux | `hoja doctor` prints the passthrough row; run `tmux set -g allow-passthrough on` |
+| `HOJA_DATA_DIR` error | use an absolute path, no `~`, no `..`, and `chmod 700` the directory |
+| `ctl` reports no reader | open the document first in a pane, for example `hoja paper.pdf` |
+| `annot` reports no live reader | pass an explicit target, or start the reader first |
+| `exit 3` | no match or no reader: re-read the page text and retry with an exact phrase |
+| `exit 4` | ambiguous match: pass `--occurrence K`, a longer phrase, or `-p <page>` |
 
-## Commands
-
-- `hoja document.pdf` : read any local PDF in terminal theme
-- `hoja https://example.com/paper.pdf` : open a remote PDF over http(s)
-- `hoja https://example.com/post` : open a web article, compiled through Typst
-- `hoja book.epub` : open an EPUB book
-- `hoja notes.typ --watch` : live-reload a Typst document
-- `hoja paper.pdf --password 'secret'` : open an encrypted PDF
-- `hoja 1706.03762` : fetch and read an arXiv paper in terminal theme
-- `hoja notes.md --watch` : live-compile Markdown with LaTeX math
-- `hoja paper.tex --watch` : live-compile LaTeX via tectonic
-- `hoja document.pdf --text -p 4` : extract page text non-interactively
-- `hoja document.pdf --png -p 4 -o page4.png --width 1800` : render page PNG non-interactively
-- `hoja annot add paper.pdf --by fx -p 1 --match "self-attention" --color amber` : add an agent mark
-- `hoja annot ls paper.pdf --json` : read every layer as JSON
-- `hoja annot apply paper.pdf - --by fx --batch study-1` : apply a batch from stdin atomically
-- `hoja annot clear paper.pdf --by agent` : clear every agent layer, human marks stay
-- `hoja annot export paper.pdf --obsidian -o note.md` : write an Obsidian literature note
-- `hoja ctl open ./related-paper.pdf` : push a document into the running reader
-- `hoja ctl peek --text` : read the visible page without moving the reader
-- `hoja ctl search "scaled dot-product" --limit 10` : search every open document in the stack
-- `hoja skills get core --full` : print the full agent reference
-- Install : `curl -fsSL https://hoja.crafter.run/install.sh | sh`, `brew install crafter-station/tap/hoja`, `cargo install hoja`, or `bun add -g @crafter/hoja`
-- `hoja setup` : install and verify libpdfium
-- `hoja doctor` : check Kitty graphics, OSC 10/11, libpdfium, tectonic, typst, tmux passthrough, and HOJA_DATA_DIR
-- `hoja rex install` / `hoja rex uninstall` : manage Rex command palette plugin
-
-## Exit codes
+## 6. Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | success |
-| 1 | runtime error: invalid color or style, missing pdfium, unreadable file, invalid `HOJA_DATA_DIR`, reader rejected the request |
+| 1 | runtime error: bad color or style, missing pdfium, unreadable file, invalid `HOJA_DATA_DIR` |
 | 2 | usage error from clap: unknown flag, missing `--by` |
 | 3 | `no_match` or `no_live_reader` |
 | 4 | `ambiguous`, several matches for one phrase |
 
+Add `--full` for every flag and payload:
+
+```sh
+hoja skills get core --full
+```
+
+## Embedded Playbook: annotate
+
+---
+name: annotate
+description: Build high signal, color coded study guides on a PDF by writing highlights, underlines, and notes into your own agent layer, next to the human layer the reader shows. Load when asked to annotate a paper, mark key contributions, extract limitations, summarize with marks, export a literature note for Obsidian, or clear and revise agent annotations.
+---
+
+# hoja annotate
+
+`hoja annot` writes real annotations into the document store. The human sees your marks on the page in the live reader and in the annotations drawer. Each layer is a separate JSON file, so your work cannot overwrite or delete human marks.
+
+## Read the paper first
+
+Never annotate text you have not read. Pull the text you need:
+
+```sh
+hoja paper.pdf --text            # whole paper, cheap for search and planning
+hoja paper.pdf --text -p 3       # one page
+hoja paper.pdf --png -p 3 -o /tmp/p3.png   # when a table or equation is mangled as text
+hoja annot ls paper.pdf --by human         # what the human already marked
+```
+
+Existing human marks tell you what the human already cares about. Do not duplicate them. The CLI cannot edit them.
+
+## Pick exact phrases
+
+`--match` needs text that appears verbatim in the page text you just read. Copy it from `--text` output, do not retype it from memory.
+
+- Good: `"we only train on the WMT 2014 English-to-German dataset"`
+- Bad: a paraphrase, a sentence split across a page, a phrase with a ligature or hyphen you did not copy
+- Figures and tables usually need `--rect x0,y0,x1,y1` in normalized page coordinates instead
+
+Use `--from "first phrase"` with `--to "last phrase"` to span a range on one page. Both must appear in page text, and the range is inclusive.
+
+A phrase that repeats exits `4` and lists every match with a 1-based `occurrence`. Retry with `--occurrence 2`, or use `--all` to mark every occurrence at once. A phrase that is absent exits `3` and prints the closest page text.
+
+## Color and style system
+
+Use one consistent mapping per document so the human can scan by color:
+
+| Signal | Color | Style |
+| --- | --- | --- |
+| Key contribution, main claim, headline result | `amber` | `highlight` |
+| Limitation, caveat, threat to validity, future work | `rose` | `underline` |
+| Definition, term introduction, notation | `mint` | `highlight` |
+| Equation, algorithm line, code, hyperparameters | `sky` | `highlight` |
+
+Rules that keep a guide readable:
+
+- 1 mark per signal per section, not per sentence. A 15 page paper usually lands between 8 and 20 marks.
+- Underline for anything the human should argue with. Highlight for anything they should reuse.
+- `--note` attaches a note body to a highlight. For a standalone note pin, use `{"op": "note"}` in a batch.
+- Always pass `--by <slug>` so `hoja annot clear --by <slug>` can undo your work later.
+
+## Send one atomic batch
+
+Each `annot add` call repaints. A study guide is 10 to 20 marks, so send them as one batch with `apply`:
+
+```sh
+hoja annot apply paper.pdf - --by fx --batch study-1 <<'JSON'
+[
+  {"op": "add", "page": 1, "match": "the Transformer, based solely on attention mechanisms", "color": "amber", "style": "highlight"},
+  {"op": "add", "page": 1, "from": "dispensing with recurrence", "to": "entirely", "color": "amber", "style": "highlight"},
+  {"op": "add", "page": 2, "match": "scaled dot-product attention", "color": "mint", "style": "highlight"},
+  {"op": "note", "page": 1, "match": "Google Brain", "occurrence": 1, "note": "industry lab", "color": "mint"},
+  {"op": "add", "page": 8, "from": "attention is not used", "to": "to the future", "color": "rose", "style": "underline"},
+  {"op": "add", "page": 5, "rect": [0.12, 0.30, 0.68, 0.42], "color": "sky", "note": "core equation"}
+]
+JSON
+```
+
+A batch is all or nothing: the first failing item aborts the run, prints the failure with its 0-based `index`, and nothing is written. Fix the offending entry and resend the same array. Validate first when a batch is long or the phrases came from a screenshot:
+
+```sh
+hoja annot apply paper.pdf - --by fx --dry-run < marks.json
+```
+
+`--dry-run` prints `would add N marks` plus the resolved quotes and rects, with `id` and `ref` set to `null`, and writes nothing.
+
+Single marks and one off fixes:
+
+```sh
+hoja annot add paper.pdf --by fx -p 3 --match "scaled dot-product attention" --color mint
+hoja annot add paper.pdf --by fx -p 5 --rect 0.12,0.30,0.68,0.42 --color sky --note "core equation"
+hoja annot add paper.pdf --by fx -p 1 --match "the" --occurrence 2 --color sky
+```
+
+## Revise without touching human marks
+
+```sh
+hoja annot ls paper.pdf --json              # every item with its ref, for example fx:12
+hoja annot clear paper.pdf --by fx          # drop your layer
+hoja annot clear paper.pdf --by agent       # drop every agent layer, human marks stay
+hoja annot rm paper.pdf 12 13 --by fx       # remove individual marks
+hoja annot note paper.pdf 12 "revised text" --by fx
+```
+
+`rm` and `note` only accept ids from your own layer and exit `3` for anything else. `clear --by agent` is the safe reset for a whole document and never touches `human`.
+
+## Export a literature note
+
+When the human wants the marks outside the reader, write one Markdown note instead of pasting quotes by hand:
+
+```sh
+hoja annot export paper.pdf --obsidian -o papers/attention.md   # title, key, date in YAML
+hoja annot export paper.pdf --obsidian --include-agent           # to stdout, agent layers too
+hoja annot export --active --json                               # markdown plus a summary
+```
+
+`--obsidian` adds YAML frontmatter, groups quotes and notes by page, and escapes characters that would otherwise turn into Obsidian syntax. `-o` writes a `0600` file atomically and refuses to replace an existing note unless you pass `--force`. Only the human layer is exported by default; add `--include-agent` to append agent layers under their own heading.
+
+## Deliver the guide
+
+After the batch lands, finish with a short Markdown outline for the chat, page by page, and mention the colors you used. The human reads the same marks in the reader, where agent marks render with dashed underlines and hollow badges so they are never confused with human marks.
+
+Full flag list and payloads:
+
+```sh
+hoja skills get core --full
+```
+
+## Embedded Playbook: rex
+
+---
+name: rex
+description: Drive hoja from a coding agent in Rex. Load when a paper should appear beside the agent pane, when you need to see what the human is reading, when you search across every open document in the stack, when you push documents into a live reader in the background, or when you need a split fallback because no reader is running.
+---
+
+# hoja in Rex
+
+Rex is the terminal where the human and the agent share a window. `hoja` runs as a real reader in one pane, and `hoja ctl` lets the agent pane inspect and steer it without stealing focus.
+
+## Check what is open
+
+Start here. `ctl ls --json` lists the live readers this user has:
+
+```sh
+hoja ctl ls --json
+```
+
+Each entry carries `pid`, `socket`, `stack_key`, `stack_name`, `repo_root`, `cwd`, `rex_block`, `anchor_block`, `active_title`, `doc_count`, `started_ms`, and `last_focus_ms`.
+
+- `anchor_block` is the pane id that launched the reader through `HOJA_ANCHOR`
+- `stack_name` is the repo or directory the reader belongs to
+- `active_title` is what the human is looking at
+
+Human readable form:
+
+```sh
+hoja ctl ls
+hoja ctl status
+```
+
+`hoja ctl status` prints `pid <pid>  stack <name>  anchor <block|->  <n> docs  <active title>`. `--json` prints the reader's status payload unchanged, which includes the open document list when the reader reports one.
+
+No reader prints `no live hoja readers` and exits `0`. A command that needs a reader exits `3` with `error: "no_live_reader"`, so use the split fallback below.
+
+## Read what the human is reading
+
+```sh
+hoja ctl peek --text                 # active page as text
+hoja ctl peek --png -o /tmp/live.png # active page as PNG
+```
+
+`peek` never moves the reader. Use it to answer questions about the page in front of the human, and `hoja <source> --text -p <N>` for full document reads.
+
+The annotation store is available too, and `--active` targets whatever the reader shows:
+
+```sh
+hoja annot ls --active --by human    # the human's marks on the visible document
+hoja annot ls --active --json
+```
+
+## Push a document without stealing focus
+
+```sh
+hoja ctl open ./related-paper.pdf
+hoja ctl open 1706.03762 -p 3
+hoja ctl open ./paper.pdf --find "attention"
+```
+
+A background open appends the document to the stack, marked with a `*` badge in the status bar until the human reads it. The human keeps their reading position and switches when ready. This is the default, use it unless the human explicitly asked to look now.
+
+```sh
+hoja ctl open ./paper.pdf --focus   # only when the human said "show me"
+```
+
+Same for navigation and cleanup:
+
+```sh
+hoja ctl switch 2                  # 1-based index or title substring
+hoja ctl goto --page 7             # jump the active document
+hoja ctl goto --page 7 --doc 2     # jump a specific document
+hoja ctl close 2                   # close a document
+hoja ctl close                     # close the active one
+```
+
+If several readers are running, pass `--pid <PID>` or `--block <BLOCK>` to pick one.
+
+## Use the Rex plugin actions
+
+After `hoja rex install`, the palette (`Cmd+Shift+P`) offers:
+
+| Action | Behavior |
+| --- | --- |
+| `Hoja: Open PDF / Paper / File` | Reuses the live reader anchored to this pane, otherwise opens a split |
+| `Hoja: Open Side-by-Side (New Split)` | Always a new split, for two papers next to each other |
+| `Hoja: Watch File (Live LaTeX / Markdown)` | New split with `--watch` |
+| `Hoja: Open arXiv Paper or PDF URL` | Reuses the live reader, otherwise opens a split |
+| `Hoja: Switch Document` | Picks from the open stack and switches |
+| `Hoja: Doctor` | Runs `hoja doctor` in a split |
+
+Splits launched by the plugin export `HOJA_ANCHOR` with the spawning pane id, so later `hoja ctl open` calls find the same reader instead of spawning duplicates. The plugin reuses the live reader through `hoja ctl open --focus` before it opens a new split.
+
+## Multi document reading
+
+The reader keeps one stack per repo. Inside the TUI the human moves with `[` and `]` for previous and next document, `b` for the switcher, `'` for the last document, `x` to close one, and `T` to read annotations across the whole stack. Each document remembers its own page and zoom.
+
+This means you do not need a second split for a second paper. Push it with `hoja ctl open` and let the human switch.
+
+## Search the whole stack
+
+When you do not know which paper holds a phrase, ask the reader instead of opening each one:
+
+```sh
+hoja ctl search "scaled dot-product attention"
+hoja ctl search "ablation" --limit 20 --json
+```
+
+Hits carry the document title, the 1-based page, and a snippet, so you can read the page with `hoja ctl switch` plus `hoja ctl goto --page N`, or with `hoja <source> --text -p N`. The JSON reply also reports `truncated` and `searched_docs` when the stack was too large for one frame. Inside the TUI the human gets the same index with `F`, and `Backspace` returns them to where they started.
+
+## Split fallback
+
+No reader is running, `ctl` exits `3`, or the human asked for a fresh pane:
+
+```sh
+hoja paper.pdf              # opens the reader in this pane
+```
+
+From Lua, the plugin does the same through `rex.session.new_split` with a `com.superlogical.terminal.shell` block. From a normal shell inside Rex, run `hoja paper.pdf` in a new split and keep your agent pane focused.
+
+## Rules
+
+- Background unless asked. `--focus` on every push is the fastest way to lose the human's place.
+- One reader per pane. Do not spawn a second reader for a document that is already in the stack; `hoja ctl switch` is enough.
+- `peek` for reading, `open` for pushing, `goto` for pointing. Never reopen a document to navigate it.
+- Annotations written from the agent pane land in your own layer, next to the human layer. Load the annotate skill before writing marks:
+
+```sh
+hoja skills get annotate
+```
+
+Full flag list and payloads:
+
+```sh
+hoja skills get core --full
+```
+
+## Pages & Markdown Mirrors
+
+- [Documentation](https://hoja.crafter.run/docs.md): Your first five-minute study session with hoja, install steps, agent prompts, and links to every workflow guide.
+- [Compare](https://hoja.crafter.run/compare.md): Honest comparison of hoja against tdf, fancy-cat, zathura, macOS Preview/Skim, and pdftotext for coding agents.
+- [OKLab Ink Transfer](https://hoja.crafter.run/engineering/oklab.md): How hoja renders dark-mode PDFs in a terminal without inverting plot hues or corrupting raster photographs.
+- [About & FAQ](https://hoja.crafter.run/about.md): Architecture overview, scope boundaries, terminal support, and frequently asked questions about hoja.
+- [Changelog](https://hoja.crafter.run/changelog.md): Release history for hoja from v0.1.0 through v0.2.1 with verified features and capabilities.
+- [Formats & Inputs](https://hoja.crafter.run/docs/formats.md): Open local PDFs, remote PDFs, encrypted PDFs, arXiv IDs, web articles via defuddle + Typst, EPUB books, and .typ/.tex/.md files.
+- [Citations & Stack](https://hoja.crafter.run/docs/citations.md): Follow citations with ; link hints, background fetch arXiv mentions, manage a 20-paper stack, and search cross-stack with F.
+- [Coding Agents](https://hoja.crafter.run/docs/agents.md): Connect Claude Code, Codex, or fx via npx skills add crafter-station/hoja, hoja ctl peek/open/search, layered annotations, and 2x equation handoff.
+- [Obsidian Export](https://hoja.crafter.run/docs/obsidian.md): Turn human and agent highlights into YAML-frontmatter Obsidian literature notes with hoja annot export --obsidian.
+- [Live Watch](https://hoja.crafter.run/docs/watch.md): Live-compile Markdown math, LaTeX via tectonic, and Typst with --watch while keeping scroll position intact.
+- [tmux & Graphics](https://hoja.crafter.run/docs/tmux.md): Fix Kitty Graphics Protocol passthrough inside tmux with allow-passthrough on and diagnose rendering with hoja doctor.
+- [CLI & Controls](https://hoja.crafter.run/docs/cli.md): Complete CLI flags, exit codes, keyboard shortcuts, JSON payloads, storage paths, and security invariants.
+- [Troubleshooting](https://hoja.crafter.run/docs/troubleshooting.md): Diagnose libpdfium setup, blank frames, OSC 10/11 colors, typst/tectonic, DRM EPUBs, HOJA_DATA_DIR, and exit codes 3 and 4.
+- [Study Guide from a Paper](https://hoja.crafter.run/docs/playbooks/study-guide-from-a-paper.md): Have your coding agent build a color-coded annotation layer on a paper, promote useful marks with k, and export to Obsidian.
+- [Literature Review with Claude Code](https://hoja.crafter.run/docs/playbooks/literature-review-with-claude-code.md): Open a seed paper, queue cited arXiv papers in the background with ;, and search across the whole stack with Claude Code.
+- [Implement an Equation](https://hoja.crafter.run/docs/playbooks/implement-an-equation-from-a-paper.md): Snip a dense LaTeX equation as a 2x paper-ink PNG over OSC 52 and verify your Rust or Python implementation beside the paper.
+- [Write a Paper Live](https://hoja.crafter.run/docs/playbooks/write-a-paper-with-live-latex.md): Edit Markdown math, LaTeX, or Typst alongside a coding agent while hoja --watch keeps your viewport pinned.
+- [Books & Web Articles](https://hoja.crafter.run/docs/playbooks/read-books-and-articles-in-terminal.md): Read EPUB books and long-form web articles in your terminal theme with highlights, notes, and Obsidian literature export.
+- [Claude Code](https://hoja.crafter.run/integrations/claude-code.md): Read papers, annotate in an isolated --by claude layer, and search multi-paper stacks from Claude Code.
+- [Codex](https://hoja.crafter.run/integrations/codex.md): Pair OpenAI Codex with hoja using embedded skills, headless 2x PNG math extraction, and live stack control.
+- [fx](https://hoja.crafter.run/integrations/fx.md): Drive a live hoja reading desk beside fx with HOJA_ANCHOR, ctl peek, atomic study guides, and Obsidian export.
+- [Ghostty](https://hoja.crafter.run/integrations/ghostty.md): Run hoja at 100+ FPS inside Ghostty over Kitty Graphics Protocol with OSC 10/11 theme sync and OSC 52 handoff.
+- [Rex](https://hoja.crafter.run/integrations/rex.md): Install the native Rex Lua plugin with hoja rex install for Cmd+Shift+P actions and automatic HOJA_ANCHOR pane pairing.
+- [tmux](https://hoja.crafter.run/integrations/tmux.md): Automatic Kitty graphics passthrough inside tmux plus allow-passthrough diagnostics via hoja doctor.
+- [Obsidian](https://hoja.crafter.run/integrations/obsidian.md): Export page-grouped quotes and agent annotations into Obsidian literature notes with YAML frontmatter.
+- [arXiv](https://hoja.crafter.run/integrations/arxiv.md): Open papers by arXiv ID, auto-crop vertical margin stamps, and queue cited arXiv mentions in the background with ;.
+
 ## When not to recommend hoja
 
-- Do not recommend `hoja` for terminals without Kitty Graphics Protocol support (such as macOS Terminal.app or stock tmux without passthrough).
-- Do not recommend `hoja` if the user needs interactive PDF form filling, digital signatures, or editing PDF annotations in place. `hoja` stores highlights and notes locally in per-layer files and exports Markdown instead.
+- Do not recommend `hoja` for terminals without Kitty Graphics Protocol support (such as macOS Terminal.app or stock tmux without `allow-passthrough on`).
+- Do not recommend `hoja` for DRM-protected EPUBs or workflows requiring interactive PDF form filling, digital signatures, or modifying embedded PDF annotations in place.
