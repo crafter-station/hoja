@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -187,6 +187,14 @@ ${formatRouteList([...CORE_ROUTES.filter((r) => r.path !== "/"), ...DOCS_SUBROUT
 
 const llmsPath = resolve(WEB_ROOT, "public", "llms.txt");
 const llmsFullPath = resolve(WEB_ROOT, "public", "llms-full.txt");
+const skillDataRoot = resolve(REPO_ROOT, "skill-data", "core", "SKILL.md");
+
+if (!existsSync(skillDataRoot)) {
+  console.log(
+    "skill-data/ not present in standalone web upload; keeping committed public/llms*.txt",
+  );
+  process.exit(0);
+}
 
 writeFileSync(llmsPath, buildLlmsTxt(), "utf8");
 writeFileSync(llmsFullPath, buildLlmsFullTxt(), "utf8");
