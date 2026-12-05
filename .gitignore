@@ -1,3 +1,4 @@
 /target
 /fixtures/*.pdf
 .DS_Store
+*.tsbuildinfo
