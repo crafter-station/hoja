@@ -4,6 +4,7 @@ mod burst;
 mod cancel;
 mod compile;
 mod ctl;
+mod diagram;
 mod doc;
 mod doctor;
 mod epub;
@@ -33,7 +34,7 @@ mod ui;
 mod web_article;
 
 use std::fs;
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -55,7 +56,7 @@ struct Cli {
 
     #[arg(
         value_name = "SOURCE",
-        help = "PDF, .tex, .md, .typ, .epub path, http(s) PDF or article URL, arXiv ID or URL"
+        help = "PDF, .tex, .md, .typ, .mmd, .dot, .epub path, http(s) PDF or article URL, arXiv ID or URL"
     )]
     sources: Vec<String>,
 
@@ -129,6 +130,11 @@ enum Commands {
     Skills {
         #[command(subcommand)]
         action: SkillsAction,
+    },
+    #[command(about = "Scan, stage, and open Mermaid or Graphviz diagrams from text or clipboard")]
+    Diagram {
+        #[command(subcommand)]
+        action: DiagramAction,
     },
 }
 
@@ -306,6 +312,61 @@ enum SkillsAction {
     },
 }
 
+#[derive(Subcommand)]
+enum DiagramAction {
+    #[command(about = "Extract Mermaid or Graphviz diagrams from stdin, a file, or clipboard")]
+    Scan {
+        #[arg(long, value_name = "PATH", help = "Read input text from a file instead of stdin")]
+        file: Option<PathBuf>,
+        #[arg(long, help = "Read input text from the system clipboard")]
+        clipboard: bool,
+        #[arg(long, help = "Machine readable JSON output")]
+        json: bool,
+    },
+    #[command(about = "Stage a diagram to a private cache file and print its path")]
+    Stage {
+        #[arg(
+            long,
+            value_name = "KIND",
+            help = "Treat input as raw diagram source (mermaid or dot)"
+        )]
+        kind: Option<String>,
+        #[arg(long, value_name = "TITLE", help = "Optional title for the staged file")]
+        title: Option<String>,
+        #[arg(long, value_name = "PATH", help = "Read input text from a file instead of stdin")]
+        file: Option<PathBuf>,
+        #[arg(long, help = "Read input text from the system clipboard")]
+        clipboard: bool,
+        #[arg(
+            long,
+            default_value_t = 1,
+            value_name = "N",
+            help = "1-based newest-first diagram index when scanning"
+        )]
+        index: usize,
+        #[arg(long, help = "Machine readable JSON output")]
+        json: bool,
+    },
+    #[command(about = "Extract or stage a diagram and open it in hoja")]
+    Open {
+        #[arg(long, value_name = "PATH", help = "Read input text from a file")]
+        file: Option<PathBuf>,
+        #[arg(long, help = "Read input text from the system clipboard")]
+        clipboard: bool,
+        #[arg(
+            long,
+            default_value_t = 1,
+            value_name = "N",
+            help = "1-based newest-first diagram index"
+        )]
+        index: usize,
+        #[arg(long, help = "Start in original paper colors instead of terminal theme")]
+        paper: bool,
+        #[arg(long, help = "Show live FPS, frame time, and Kitty transport in the status bar")]
+        perf: bool,
+    },
+}
+
 fn display_text(text: &str, is_tty: bool) -> String {
     if is_tty {
         term_text::sanitize_multiline(text)
@@ -356,16 +417,171 @@ fn run() -> Result<()> {
                 json,
             } => skills::run_get(name.as_deref(), full, all, json)?,
         },
+        Some(Commands::Diagram { action }) => run_diagram(action)?,
         None => run_documents(cli)?,
     }
 
     Ok(())
 }
 
+fn read_tail_from_reader<R: Read>(mut reader: R, tail_cap: usize, total_cap: usize) -> Result<String> {
+    let mut ring = std::collections::VecDeque::with_capacity(tail_cap.min(64 * 1024));
+    let mut chunk = [0u8; 32 * 1024];
+    let mut total = 0usize;
+    loop {
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n);
+        if total > total_cap {
+            bail!("input exceeded maximum stream size of {total_cap} bytes");
+        }
+        if n >= tail_cap {
+            ring.clear();
+            ring.extend(&chunk[n - tail_cap..n]);
+        } else {
+            let overflow = ring.len().saturating_add(n).saturating_sub(tail_cap);
+            if overflow > 0 {
+                ring.drain(..overflow);
+            }
+            ring.extend(&chunk[..n]);
+        }
+    }
+    let bytes: Vec<u8> = ring.into_iter().collect();
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn read_exact_bounded<R: Read>(reader: R, max_bytes: usize, label: &str) -> Result<String> {
+    let mut buf = Vec::new();
+    reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        bail!("{label} exceeds the {max_bytes} byte limit");
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn read_diagram_input(file: Option<&Path>, clipboard: bool, keep_tail: bool) -> Result<String> {
+    if clipboard && file.is_some() {
+        bail!("pass at most one of --file or --clipboard");
+    }
+    if clipboard {
+        return diagram::read_clipboard();
+    }
+    let total_stream_cap = 64 * 1024 * 1024;
+    if let Some(path) = file {
+        let file = fs::File::open(path)?;
+        return if keep_tail {
+            read_tail_from_reader(file, diagram::MAX_SCAN_BYTES, total_stream_cap)
+        } else {
+            read_exact_bounded(file, diagram::MAX_DIAGRAM_BYTES, &path.display().to_string())
+        };
+    }
+    if std::io::stdin().is_terminal() {
+        bail!("no input on stdin; pipe text, or pass --file <path> or --clipboard");
+    }
+    if keep_tail {
+        read_tail_from_reader(std::io::stdin().lock(), diagram::MAX_SCAN_BYTES, total_stream_cap)
+    } else {
+        read_exact_bounded(std::io::stdin().lock(), diagram::MAX_DIAGRAM_BYTES, "stdin")
+    }
+}
+
+fn run_diagram(action: DiagramAction) -> Result<()> {
+    match action {
+        DiagramAction::Scan {
+            file,
+            clipboard,
+            json,
+        } => {
+            let input = read_diagram_input(file.as_deref(), clipboard, true)?;
+            let diagrams = diagram::extract_diagrams(&input);
+            if json {
+                let payload = serde_json::json!({
+                    "count": diagrams.len(),
+                    "diagrams": diagrams,
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else if diagrams.is_empty() {
+                println!("no Mermaid or Graphviz diagrams found");
+            } else {
+                let is_tty = std::io::stdout().is_terminal();
+                for item in &diagrams {
+                    let line = format!("{:>2}. {}  ({})", item.index, item.title, item.subtitle);
+                    println!("{}", display_text(&line, is_tty));
+                }
+            }
+            Ok(())
+        }
+        DiagramAction::Stage {
+            kind,
+            title,
+            file,
+            clipboard,
+            index,
+            json,
+        } => {
+            let keep_tail = kind.is_none();
+            let input = read_diagram_input(file.as_deref(), clipboard, keep_tail)?;
+            let staged = if let Some(raw_kind) = kind {
+                let parsed_kind = diagram::DiagramKind::from_lang(&raw_kind).ok_or_else(|| {
+                    anyhow::anyhow!("unsupported diagram kind `{raw_kind}` (use mermaid or dot)")
+                })?;
+                diagram::stage_diagram(parsed_kind, &input, title.as_deref())?
+            } else {
+                let diagrams = diagram::extract_diagrams(&input);
+                if diagrams.is_empty() {
+                    bail!("no Mermaid or Graphviz diagrams found");
+                }
+                if index == 0 || index > diagrams.len() {
+                    bail!("diagram index {index} out of range (1..={})", diagrams.len());
+                }
+                let chosen = &diagrams[index - 1];
+                diagram::stage_diagram(
+                    chosen.kind,
+                    &chosen.source,
+                    title.as_deref().or(Some(chosen.title.as_str())),
+                )?
+            };
+            diagram::prune_old_staged_diagrams(64);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&staged)?);
+            } else {
+                println!("{}", staged.path.display());
+            }
+            Ok(())
+        }
+        DiagramAction::Open {
+            file,
+            clipboard,
+            index,
+            paper,
+            perf,
+        } => {
+            let use_clipboard = clipboard || (file.is_none() && std::io::stdin().is_terminal());
+            let input = read_diagram_input(file.as_deref(), use_clipboard, true)?;
+            let diagrams = diagram::extract_diagrams(&input);
+            if diagrams.is_empty() {
+                bail!("no Mermaid or Graphviz diagrams found");
+            }
+            if index == 0 || index > diagrams.len() {
+                bail!("diagram index {index} out of range (1..={})", diagrams.len());
+            }
+            let chosen = &diagrams[index - 1];
+            let staged = diagram::stage_diagram(chosen.kind, &chosen.source, Some(&chosen.title))?;
+            diagram::prune_old_staged_diagrams(64);
+            let resolved = source::resolve_source(&staged.path.to_string_lossy())?;
+            reader::run_reader(&[resolved], paper, false, None, perf)
+        }
+    }
+}
+
 fn run_documents(cli: Cli) -> Result<()> {
     let Some(raw_source) = cli.sources.first().cloned() else {
         bail!(
-            "usage: hoja <file.pdf|file.tex|file.md|arxiv-id|url> | hoja annot | hoja ctl | hoja skills | hoja setup | hoja doctor"
+            "usage: hoja <file.pdf|file.tex|file.md|file.typ|file.mmd|file.dot|arxiv-id|url> | hoja diagram | hoja annot | hoja ctl | hoja skills | hoja setup | hoja doctor"
         );
     };
     let password = cli.password.or_else(|| {
@@ -867,6 +1083,57 @@ mod tests {
         let cli = Cli::try_parse_from(["hoja", "a.pdf", "b.pdf"]).expect("multi source parses");
         assert!(cli.command.is_none());
         assert_eq!(cli.sources, vec!["a.pdf".to_string(), "b.pdf".to_string()]);
+
+        let cli = Cli::try_parse_from(["hoja", "diagram", "scan", "--clipboard", "--json"])
+            .expect("diagram scan parses");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Diagram {
+                action: DiagramAction::Scan {
+                    file: None,
+                    clipboard: true,
+                    json: true,
+                }
+            })
+        ));
+
+        let cli = Cli::try_parse_from([
+            "hoja",
+            "diagram",
+            "stage",
+            "--kind",
+            "mermaid",
+            "--title",
+            "Events",
+            "--json",
+        ])
+        .expect("diagram stage parses");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Diagram {
+                action: DiagramAction::Stage {
+                    kind: Some(_),
+                    title: Some(_),
+                    json: true,
+                    ..
+                }
+            })
+        ));
+    }
+
+    #[test]
+    fn read_tail_from_reader_preserves_newest_diagram_past_cap() {
+        let mut payload = vec![b'x'; 2_200_000];
+        payload.extend_from_slice(b"\n```mermaid\nflowchart LR\n  TailA --> TailB\n```\n");
+        let tail = read_tail_from_reader(payload.as_slice(), diagram::MAX_SCAN_BYTES, 8_000_000)
+            .expect("tail reads");
+        let found = diagram::extract_diagrams(&tail);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].source.contains("TailA --> TailB"));
+
+        let err = read_exact_bounded(payload.as_slice(), diagram::MAX_DIAGRAM_BYTES, "stdin")
+            .expect_err("oversized raw input rejected");
+        assert!(err.to_string().contains("limit"));
     }
 
     #[test]

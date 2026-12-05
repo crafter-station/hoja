@@ -19,9 +19,12 @@ hoja https://example.com/deck.pdf     # remote PDF, validated by its %PDF- heade
 hoja https://example.com/post         # web article, converted and compiled by Typst
 hoja book.epub                        # EPUB book, unpacked in memory
 hoja secret.pdf --password 'hunter2'  # encrypted PDF (or HOJA_PDF_PASSWORD)
-hoja notes.md --watch                 # Markdown with $...$ and $$...$$ math, live reload
+hoja notes.md --watch                 # Markdown with $...$ math and Mermaid/Graphviz diagrams, live reload
 hoja paper.tex --watch                # LaTeX via tectonic, live reload
 hoja notes.typ --watch                # Typst file, compiled with --root, live reload
+hoja flow.mmd --watch                 # Standalone Mermaid diagram (.mmd/.mermaid), live reload
+hoja graph.dot --watch                # Standalone Graphviz DOT diagram (.dot/.gv), live reload
+hoja diagram open --clipboard         # Extract and open a Mermaid/DOT diagram from clipboard
 hoja paper.pdf --paper                # original paper colors instead of the terminal theme
 ```
 

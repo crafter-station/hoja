@@ -1800,6 +1800,9 @@ fn extract_lang_from_class(class: &str) -> Option<String> {
                 | "latex"
                 | "tex"
                 | "typst"
+                | "mermaid"
+                | "dot"
+                | "graphviz"
         ) {
             return Some(lower);
         }

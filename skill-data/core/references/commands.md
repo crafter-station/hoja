@@ -6,9 +6,9 @@ Exact flag surface, payloads, and exit codes for the installed binary.
 
 | Argument or flag | Meaning |
 | --- | --- |
-| `[SOURCE]...` | PDF path, `http(s)` PDF or article URL, arXiv ID, arXiv URL, `.tex`, `.md`, `.typ`, or `.epub` file |
+| `[SOURCE]...` | PDF path, `http(s)` PDF or article URL, arXiv ID, arXiv URL, `.tex`, `.md`, `.typ`, `.mmd`, `.mermaid`, `.dot`, `.gv`, or `.epub` file |
 | `--paper` | Start in original paper colors instead of the terminal theme |
-| `-w`, `--watch` | Watch a local `.tex`, `.md`, `.typ`, or `.pdf` and reload live |
+| `-w`, `--watch` | Watch a local `.tex`, `.md`, `.typ`, `.mmd`, `.dot`, or `.pdf` and reload live |
 | `--password <PASS>` | Password for an encrypted PDF, falls back to `HOJA_PDF_PASSWORD` |
 | `--text` | Print extracted text instead of opening the reader |
 | `-p`, `--page <PAGE>` | 1-based page for `--text` or `--png` |

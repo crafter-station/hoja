@@ -19,7 +19,10 @@ hoja book.epub                      # open an EPUB book, rendered through Typst
 hoja notes.typ --watch              # live-reload a Typst document on save
 hoja paper.pdf --password 'secret'  # open an encrypted PDF
 hoja 1706.03762                     # fetch and read an arXiv paper
-hoja notes.md --watch               # live-compile Markdown with LaTeX ($...$, $$...$$)
+hoja notes.md --watch               # live-compile Markdown with LaTeX ($...$, $$...$$) and Mermaid/Graphviz diagrams
+hoja flow.mmd --watch               # live-render a standalone Mermaid diagram (.mmd/.mermaid)
+hoja graph.dot --watch              # live-render a standalone Graphviz DOT diagram (.dot/.gv)
+hoja diagram open --clipboard       # extract and open a Mermaid or Graphviz diagram from clipboard
 hoja paper.tex --watch              # live-compile LaTeX via tectonic without losing scroll
 hoja document.pdf --text -p 4       # extract page text for a coding agent
 hoja document.pdf --png -p 4 -o p4.png

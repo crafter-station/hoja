@@ -101,9 +101,10 @@ pub fn run_doctor() -> Result<()> {
     );
     println!(
         "typst:          {}",
-        typst
-            .as_deref()
-            .unwrap_or("missing (optional, for .md math)")
+        match typst.as_deref() {
+            Some(version) => format!("{version} (for .md, .typ, .mmd, .dot)"),
+            None => "missing (optional, for .md, .typ, mermaid, and dot diagrams)".to_string(),
+        }
     );
 
     if kitty_ok && io::stdout().is_terminal() {

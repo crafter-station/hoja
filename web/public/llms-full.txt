@@ -5,8 +5,8 @@
 - Canonical URL: https://hoja.crafter.run
 - Repository: https://github.com/crafter-station/hoja
 - License: MIT
-- Version: 0.2.1
-- Updated: 2026-11-30
+- Version: 0.2.2
+- Updated: 2026-12-05
 - Compact index: https://hoja.crafter.run/llms.txt
 
 ## Install & Agent Skill
@@ -83,9 +83,12 @@ hoja https://example.com/deck.pdf     # remote PDF, validated by its %PDF- heade
 hoja https://example.com/post         # web article, converted and compiled by Typst
 hoja book.epub                        # EPUB book, unpacked in memory
 hoja secret.pdf --password 'hunter2'  # encrypted PDF (or HOJA_PDF_PASSWORD)
-hoja notes.md --watch                 # Markdown with $...$ and $$...$$ math, live reload
+hoja notes.md --watch                 # Markdown with $...$ math and Mermaid/Graphviz diagrams, live reload
 hoja paper.tex --watch                # LaTeX via tectonic, live reload
 hoja notes.typ --watch                # Typst file, compiled with --root, live reload
+hoja flow.mmd --watch                 # Standalone Mermaid diagram (.mmd/.mermaid), live reload
+hoja graph.dot --watch                # Standalone Graphviz DOT diagram (.dot/.gv), live reload
+hoja diagram open --clipboard         # Extract and open a Mermaid/DOT diagram from clipboard
 hoja paper.pdf --paper                # original paper colors instead of the terminal theme
 ```
 
@@ -393,8 +396,11 @@ After `hoja rex install`, the palette (`Cmd+Shift+P`) offers:
 | --- | --- |
 | `Hoja: Open PDF / Paper / File` | Reuses the live reader anchored to this pane, otherwise opens a split |
 | `Hoja: Open Side-by-Side (New Split)` | Always a new split, for two papers next to each other |
-| `Hoja: Watch File (Live LaTeX / Markdown)` | New split with `--watch` |
+| `Hoja: Watch File (Live LaTeX / Markdown)` | New split with `--watch` (`.md`, `.tex`, `.typ`, `.mmd`, `.dot`, `.pdf`) |
 | `Hoja: Open arXiv Paper or PDF URL` | Reuses the live reader, otherwise opens a split |
+| `Hoja: Preview Diagram` | Scans the current pane (with clipboard fallback) for Mermaid or Graphviz diagrams and opens a Quick Look floating layer (`q` dismisses) |
+| `Hoja: Open Diagram in Split` | Scans the current pane (with clipboard fallback) and opens the diagram in the anchored `hoja` side split |
+| `Hoja: Preview Diagram from Clipboard` | Renders a Mermaid or Graphviz diagram from the clipboard in a Quick Look floating layer |
 | `Hoja: Switch Document` | Picks from the open stack and switches |
 | `Hoja: Doctor` | Runs `hoja doctor` in a split |
 
@@ -450,7 +456,7 @@ hoja skills get core --full
 - [Compare](https://hoja.crafter.run/compare.md): Honest comparison of hoja against tdf, fancy-cat, zathura, macOS Preview/Skim, and pdftotext for coding agents.
 - [OKLab Ink Transfer](https://hoja.crafter.run/engineering/oklab.md): How hoja renders dark-mode PDFs in a terminal without inverting plot hues or corrupting raster photographs.
 - [About & FAQ](https://hoja.crafter.run/about.md): Architecture overview, scope boundaries, terminal support, and frequently asked questions about hoja.
-- [Changelog](https://hoja.crafter.run/changelog.md): Release history for hoja from v0.1.0 through v0.2.1 with verified features and capabilities.
+- [Changelog](https://hoja.crafter.run/changelog.md): Release history for hoja from v0.1.0 through v0.2.2 with verified features and capabilities.
 - [Formats & Inputs](https://hoja.crafter.run/docs/formats.md): Open local PDFs, remote PDFs, encrypted PDFs, arXiv IDs, web articles via defuddle + Typst, EPUB books, and .typ/.tex/.md files.
 - [Citations & Stack](https://hoja.crafter.run/docs/citations.md): Follow citations with ; link hints, background fetch arXiv mentions, manage a 20-paper stack, and search cross-stack with F.
 - [Coding Agents](https://hoja.crafter.run/docs/agents.md): Connect Claude Code, Codex, or fx via npx skills add crafter-station/hoja, hoja ctl peek/open/search, layered annotations, and 2x equation handoff.

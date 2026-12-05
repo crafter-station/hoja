@@ -1,7 +1,8 @@
-use std::fs;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +27,8 @@ pub enum SourceKind {
     Tex,
     Markdown,
     Typst,
+    Mermaid,
+    Dot,
 }
 
 pub fn run_with_timeout(
@@ -380,25 +383,361 @@ const SILVER_POINT_TM_THEME: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 "##;
 
-pub fn compile_markdown(md_path: &Path) -> Result<PathBuf> {
-    compile_markdown_with_cancel(md_path, None)
+const MERMAID_SITE_CONFIG: &str = r##"#let _merman_site_config = (
+  theme: "base",
+  themeVariables: (
+    fontFamily: "Helvetica Neue, Arial, sans-serif",
+    fontSize: "13px",
+    background: "#ffffff",
+    primaryColor: "#efefef",
+    primaryBorderColor: "#c8c8c8",
+    primaryTextColor: "#111111",
+    secondaryColor: "#f5f5f5",
+    tertiaryColor: "#f5f5f5",
+    lineColor: "#2e2e2e",
+    textColor: "#111111",
+    edgeLabelBackground: "#ffffff",
+    actorBkg: "#efefef",
+    actorBorder: "#c8c8c8",
+    actorTextColor: "#111111",
+    actorLineColor: "#b8b8b8",
+    signalColor: "#242424",
+    signalTextColor: "#111111",
+    labelBoxBkgColor: "#e6e6e6",
+    labelBoxBorderColor: "#c0c0c0",
+    labelTextColor: "#111111",
+    loopTextColor: "#111111",
+    noteBkgColor: "#f2f2f2",
+    noteBorderColor: "#c8c8c8",
+    noteTextColor: "#111111",
+    activationBkgColor: "#e4e4e4",
+    activationBorderColor: "#a8a8a8",
+  ),
+  sequence: (
+    wrap: true,
+    wrapPadding: 26,
+    width: 150,
+    height: 44,
+    actorMargin: 42,
+    messageMargin: 34,
+    boxMargin: 10,
+    actorFontSize: 12,
+    messageFontSize: 12,
+    noteFontSize: 11,
+    actorFontFamily: "Helvetica Neue, Arial, sans-serif",
+    messageFontFamily: "Helvetica Neue, Arial, sans-serif",
+    noteFontFamily: "Helvetica Neue, Arial, sans-serif",
+    mirrorActors: true,
+    useMaxWidth: true,
+  ),
+  flowchart: (
+    wrappingWidth: 200,
+    nodeSpacing: 36,
+    rankSpacing: 44,
+    padding: 12,
+  ),
+)
+"##;
+
+const MERMAID_IMPORT: &str = "#import \"@preview/merman:0.6.0\": mermaid as _merman_mermaid\n";
+const DIAGRAPH_IMPORT: &str = "#import \"@preview/diagraph:0.3.8\": render as _diagraph_render\n";
+const MAX_STANDALONE_DIAGRAM_BYTES: u64 = 256 * 1024;
+
+fn mermaid_standalone_wrapper() -> String {
+    format!(
+        r##"#import "@preview/merman:0.6.0": mermaid
+
+#set page(width: auto, height: auto, margin: 22pt)
+#set text(font: "New Computer Modern", size: 10.5pt)
+
+{MERMAID_SITE_CONFIG}
+#mermaid(
+  read("input.mmd"),
+  site-config: _merman_site_config,
+  error-mode: "placeholder",
+)
+"##
+    )
 }
 
-pub fn compile_markdown_with_cancel(
-    md_path: &Path,
+const DOT_STANDALONE_WRAPPER: &str = r##"#import "@preview/diagraph:0.3.8": render
+
+#set page(width: auto, height: auto, margin: 24pt)
+#set text(font: "New Computer Modern", size: 10.5pt)
+
+#render(
+  read("input.dot"),
+  math-mode: "text",
+  stretch: false,
+)
+"##;
+
+const DEFAULT_RAW_BLOCK_RULE: &str = r##"#show raw.where(block: true): it => block(
+  width: 100%,
+  breakable: true,
+  fill: luma(236),
+  stroke: 0.6pt + luma(198),
+  inset: (x: 11pt, y: 10pt),
+  radius: 4.5pt,
+  above: 16pt,
+  below: 16pt,
+  text(size: 8.0pt, it),
+)"##;
+
+fn diagram_raw_block_rule(flags: crate::diagram::MarkdownDiagrams, untrusted: bool) -> String {
+    let mut branches = String::new();
+    let max_guard = if untrusted {
+        " and it.text.len() <= 65536"
+    } else {
+        ""
+    };
+    if flags.has_mermaid {
+        branches.push_str(&format!(
+            "  if (lang == \"mermaid\" or lang == \"mmd\"){max_guard} {{\n    set text(font: \"New Computer Modern\", size: 10.5pt)\n    align(center, block(breakable: false, above: 16pt, below: 16pt, width: 100%, _merman_mermaid(it.text, site-config: _merman_site_config, width: 100%, error-mode: \"placeholder\")))\n  }}"
+        ));
+    }
+    if flags.has_dot {
+        let kw = if branches.is_empty() { "if" } else { " else if" };
+        branches.push_str(&format!(
+            "{kw} (lang == \"dot\" or lang == \"graphviz\" or lang == \"gv\"){max_guard} {{\n    set text(font: \"New Computer Modern\", size: 10.5pt)\n    align(center, block(breakable: false, above: 16pt, below: 16pt, width: 100%, _diagraph_render(it.text, math-mode: \"text\", width: 100%, stretch: false)))\n  }}"
+        ));
+    }
+    format!(
+        r##"#show raw.where(block: true): it => {{
+  let lang = if it.lang != none {{ lower(it.lang) }} else {{ "" }}
+{branches} else {{
+    block(
+      width: 100%,
+      breakable: true,
+      fill: luma(236),
+      stroke: 0.6pt + luma(198),
+      inset: (x: 11pt, y: 10pt),
+      radius: 4.5pt,
+      above: 16pt,
+      below: 16pt,
+      text(size: 8.0pt, it),
+    )
+  }}
+}}"##
+    )
+}
+
+fn fallback_diagram_flags(
+    initial: crate::diagram::MarkdownDiagrams,
+) -> Vec<crate::diagram::MarkdownDiagrams> {
+    if initial.has_mermaid && initial.has_dot {
+        vec![
+            crate::diagram::MarkdownDiagrams {
+                has_mermaid: true,
+                has_dot: false,
+            },
+            crate::diagram::MarkdownDiagrams {
+                has_mermaid: false,
+                has_dot: true,
+            },
+            crate::diagram::MarkdownDiagrams::default(),
+        ]
+    } else if initial.any() {
+        vec![crate::diagram::MarkdownDiagrams::default()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn with_diagram_support(
+    base_wrapper: &str,
+    flags: crate::diagram::MarkdownDiagrams,
+    untrusted: bool,
+) -> String {
+    if !flags.any() {
+        return base_wrapper.to_string();
+    }
+    let mut prefix = String::new();
+    if flags.has_mermaid {
+        prefix.push_str(MERMAID_IMPORT);
+        prefix.push_str(MERMAID_SITE_CONFIG);
+    }
+    if flags.has_dot {
+        prefix.push_str(DIAGRAPH_IMPORT);
+    }
+    let rule = diagram_raw_block_rule(flags, untrusted);
+    let replaced = base_wrapper.replacen(DEFAULT_RAW_BLOCK_RULE, &rule, 1);
+    format!("{prefix}{replaced}")
+}
+
+fn typst_compile_error(stderr: &[u8], fallback: &str, mermaid_hint: bool) -> String {
+    let raw = String::from_utf8_lossy(stderr);
+    if mermaid_hint
+        && (raw.contains("requires typst") || raw.contains("0.15"))
+        && raw.contains("merman")
+    {
+        return "Mermaid diagrams require typst >= 0.15.0 (upgrade typst and retry)".to_string();
+    }
+    first_error_line(stderr, fallback)
+}
+
+fn diagram_pdf_cache_dir() -> Result<PathBuf> {
+    let base = dirs::cache_dir().context("could not determine cache directory")?;
+    let dir = base.join("hoja").join("diagram-pdfs");
+    crate::paths::ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
+pub fn prune_diagram_cache(max_keep: usize) {
+    let Ok(dir) = diagram_pdf_cache_dir() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= max_keep {
+        return;
+    }
+    files.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    for (_, stale) in files.into_iter().skip(max_keep) {
+        let _ = fs::remove_file(stale);
+    }
+}
+
+fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String> {
+    let file =
+        File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        bail!(
+            "{} exceeds the {max_bytes}-byte diagram limit",
+            path.display()
+        );
+    }
+    String::from_utf8(buf).with_context(|| format!("{} is not valid UTF-8", path.display()))
+}
+
+struct BuildDirGuard(PathBuf);
+
+impl Drop for BuildDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+static DIAGRAM_BUILD_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn compile_standalone_diagram(
+    path: &Path,
+    input_name: &str,
+    wrapper: &str,
+    normalize_mermaid: bool,
     cancel: Option<&CancelToken>,
 ) -> Result<PathBuf> {
     if let Some(token) = cancel {
         token.check()?;
     }
-    let out_dir = compiled_cache_dir(md_path)?;
-    let input_copy = out_dir.join("input.md");
-    fs::copy(md_path, &input_copy)
-        .with_context(|| format!("failed to copy {}", md_path.display()))?;
+    let raw = read_bounded_utf8(path, MAX_STANDALONE_DIAGRAM_BYTES)?;
+    let prepared = if normalize_mermaid {
+        crate::diagram::normalize_mermaid_source(&raw)
+    } else {
+        raw
+    };
 
-    fs::write(out_dir.join("silver.tmTheme"), SILVER_POINT_TM_THEME)?;
-    let wrapper_path = out_dir.join("wrapper.typ");
-    let wrapper = r##"#import "@preview/cmarker:0.1.10"
+    let cache_dir = diagram_pdf_cache_dir()?;
+    let mut hasher = Sha256::new();
+    hasher.update(input_name.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(wrapper.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(prepared.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    let cached_pdf = cache_dir.join(format!("{}.pdf", &digest[..16]));
+
+    if cached_pdf.is_file()
+        && let Ok(mut f) = File::open(&cached_pdf)
+    {
+        let mut magic = [0u8; 5];
+        if f.read_exact(&mut magic).is_ok() && &magic == b"%PDF-" {
+            return Ok(cached_pdf);
+        }
+    }
+
+    let seq = DIAGRAM_BUILD_SEQ.fetch_add(1, Ordering::Relaxed);
+    let build_dir = cache_dir.join(format!("build.{}.{seq}", std::process::id()));
+    crate::paths::ensure_private_dir(&build_dir)?;
+    let _guard = BuildDirGuard(build_dir.clone());
+
+    crate::paths::write_private_file(&build_dir.join(input_name), prepared.as_bytes(), true)?;
+    let wrapper_path = build_dir.join("wrapper.typ");
+    crate::paths::write_private_file(&wrapper_path, wrapper.as_bytes(), true)?;
+
+    let tmp_pdf = build_dir.join("document.pdf");
+    let mut cmd = Command::new("typst");
+    cmd.arg("compile")
+        .arg("--root")
+        .arg(&build_dir)
+        .arg(&wrapper_path)
+        .arg(&tmp_pdf);
+    let output = run_with_timeout(
+        cmd,
+        TYPST_TIMEOUT,
+        MAX_COMPILE_STDOUT,
+        MAX_COMPILE_STDERR,
+        cancel,
+    )?;
+
+    if !output.status.success() {
+        bail!(
+            "typst: {}",
+            typst_compile_error(
+                &output.stderr,
+                "typst diagram compilation failed",
+                normalize_mermaid
+            )
+        );
+    }
+    let pdf_bytes = fs::read(&tmp_pdf)
+        .with_context(|| format!("typst finished but {} was not created", tmp_pdf.display()))?;
+    if !pdf_bytes.starts_with(b"%PDF-") {
+        bail!("typst produced an invalid PDF for {}", path.display());
+    }
+    crate::paths::write_private_file(&cached_pdf, &pdf_bytes, true)?;
+    Ok(cached_pdf)
+}
+
+pub fn compile_mermaid(path: &Path) -> Result<PathBuf> {
+    compile_mermaid_with_cancel(path, None)
+}
+
+pub fn compile_mermaid_with_cancel(path: &Path, cancel: Option<&CancelToken>) -> Result<PathBuf> {
+    let wrapper = mermaid_standalone_wrapper();
+    compile_standalone_diagram(path, "input.mmd", &wrapper, true, cancel)
+}
+
+pub fn compile_dot(path: &Path) -> Result<PathBuf> {
+    compile_dot_with_cancel(path, None)
+}
+
+pub fn compile_dot_with_cancel(path: &Path, cancel: Option<&CancelToken>) -> Result<PathBuf> {
+    compile_standalone_diagram(path, "input.dot", DOT_STANDALONE_WRAPPER, false, cancel)
+}
+
+pub fn compile_markdown(md_path: &Path) -> Result<PathBuf> {
+    compile_markdown_with_cancel(md_path, None)
+}
+
+const MARKDOWN_WRAPPER: &str = r##"#import "@preview/cmarker:0.1.10"
 #import "@preview/mitex:0.2.7": mitex, mi
 
 #set page(width: 460pt, height: 640pt, margin: (x: 28pt, y: 30pt))
@@ -449,27 +788,71 @@ pub fn compile_markdown_with_cancel(
   math: (src, block: false) => if block { mitex(src) } else { mi(src) },
 )
 "##;
-    fs::write(&wrapper_path, wrapper)?;
 
+pub fn compile_markdown_with_cancel(
+    md_path: &Path,
+    cancel: Option<&CancelToken>,
+) -> Result<PathBuf> {
+    if let Some(token) = cancel {
+        token.check()?;
+    }
+    let out_dir = compiled_cache_dir(md_path)?;
+    let input_copy = out_dir.join("input.md");
+    let raw_md = fs::read_to_string(md_path)
+        .with_context(|| format!("failed to read {}", md_path.display()))?;
+    let diagrams = crate::diagram::detect_markdown_diagrams(&raw_md);
+    let prepared_md = if diagrams.has_mermaid {
+        crate::diagram::preprocess_markdown_mermaid(&raw_md)
+    } else {
+        raw_md
+    };
+    fs::write(&input_copy, &prepared_md)
+        .with_context(|| format!("failed to write {}", input_copy.display()))?;
+
+    fs::write(out_dir.join("silver.tmTheme"), SILVER_POINT_TM_THEME)?;
+    let wrapper_path = out_dir.join("wrapper.typ");
     let out_pdf = out_dir.join("document.pdf");
-    let mut cmd = Command::new("typst");
-    cmd.arg("compile")
-        .arg("--root")
-        .arg(&out_dir)
-        .arg(&wrapper_path)
-        .arg(&out_pdf);
-    let output = run_with_timeout(
-        cmd,
-        TYPST_TIMEOUT,
-        MAX_COMPILE_STDOUT,
-        MAX_COMPILE_STDERR,
-        cancel,
-    )?;
+
+    let run_once = |flags: crate::diagram::MarkdownDiagrams| -> Result<Output> {
+        let wrapper = with_diagram_support(MARKDOWN_WRAPPER, flags, false);
+        fs::write(&wrapper_path, wrapper)?;
+        let mut cmd = Command::new("typst");
+        cmd.arg("compile")
+            .arg("--root")
+            .arg(&out_dir)
+            .arg(&wrapper_path)
+            .arg(&out_pdf);
+        run_with_timeout(
+            cmd,
+            TYPST_TIMEOUT,
+            MAX_COMPILE_STDOUT,
+            MAX_COMPILE_STDERR,
+            cancel,
+        )
+    };
+
+    let mut output = run_once(diagrams)?;
+    if !output.status.success() && diagrams.any() {
+        for flags in fallback_diagram_flags(diagrams) {
+            if let Some(token) = cancel {
+                token.check()?;
+            }
+            let retry = run_once(flags)?;
+            if retry.status.success() {
+                output = retry;
+                break;
+            }
+        }
+    }
 
     if !output.status.success() {
         bail!(
             "typst: {}",
-            first_error_line(&output.stderr, "typst compilation failed")
+            typst_compile_error(
+                &output.stderr,
+                "typst compilation failed",
+                diagrams.has_mermaid
+            )
         );
     }
 
@@ -485,6 +868,8 @@ pub fn recompile(kind: SourceKind, path: &Path) -> Result<PathBuf> {
         SourceKind::Tex => compile_tex(path),
         SourceKind::Markdown => compile_markdown(path),
         SourceKind::Typst => compile_typst(path),
+        SourceKind::Mermaid => compile_mermaid(path),
+        SourceKind::Dot => compile_dot(path),
     }
 }
 
@@ -608,14 +993,30 @@ const UNTRUSTED_WRAPPER: &str = r##"#import "@preview/cmarker:0.1.10"
 #_body
 "##;
 
+#[cfg(test)]
 fn write_untrusted_inputs(doc: &UntrustedDoc<'_>, work_dir: &Path) -> Result<()> {
+    let flags = crate::diagram::detect_markdown_diagrams(doc.markdown);
+    write_untrusted_inputs_with_flags(doc, work_dir, flags)
+}
+
+fn write_untrusted_inputs_with_flags(
+    doc: &UntrustedDoc<'_>,
+    work_dir: &Path,
+    flags: crate::diagram::MarkdownDiagrams,
+) -> Result<()> {
     fs::create_dir_all(work_dir)
         .with_context(|| format!("failed to create {}", work_dir.display()))?;
-    fs::write(work_dir.join("input.md"), doc.markdown)
+    let prepared = if flags.has_mermaid {
+        crate::diagram::preprocess_markdown_mermaid(doc.markdown)
+    } else {
+        doc.markdown.to_string()
+    };
+    fs::write(work_dir.join("input.md"), prepared)
         .with_context(|| format!("failed to write markdown in {}", work_dir.display()))?;
     fs::write(work_dir.join("silver.tmTheme"), SILVER_POINT_TM_THEME)
         .with_context(|| format!("failed to write syntax theme in {}", work_dir.display()))?;
-    fs::write(work_dir.join("wrapper.typ"), UNTRUSTED_WRAPPER)
+    let wrapper = with_diagram_support(UNTRUSTED_WRAPPER, flags, true);
+    fs::write(work_dir.join("wrapper.typ"), wrapper)
         .with_context(|| format!("failed to write wrapper in {}", work_dir.display()))?;
     // The wrapper always reads this table; an empty one keeps `json()` happy
     // when the article had no embeddable figures.
@@ -1156,7 +1557,8 @@ pub fn compile_untrusted_markdown(
     if let Some(token) = cancel {
         token.check()?;
     }
-    write_untrusted_inputs(doc, work_dir)?;
+    let diagrams = crate::diagram::detect_markdown_diagrams(doc.markdown);
+    write_untrusted_inputs_with_flags(doc, work_dir, diagrams)?;
 
     let parent = out_pdf
         .parent()
@@ -1169,26 +1571,28 @@ pub fn compile_untrusted_markdown(
         .unwrap_or("document");
     let tmp_pdf = parent.join(format!("{stem}.tmp.{}.pdf", std::process::id()));
 
-    let mut cmd = Command::new("typst");
-    cmd.arg("compile")
-        .arg("--root")
-        .arg(work_dir)
-        .arg(work_dir.join("wrapper.typ"))
-        .arg(format!("--input=title={}", sanitized_title(doc.title)))
-        .arg(format!(
-            "--input=seamless={}",
-            if doc.seamless { "1" } else { "0" }
-        ))
-        .arg(&tmp_pdf);
+    let run_once = || -> Result<Output> {
+        let mut cmd = Command::new("typst");
+        cmd.arg("compile")
+            .arg("--root")
+            .arg(work_dir)
+            .arg(work_dir.join("wrapper.typ"))
+            .arg(format!("--input=title={}", sanitized_title(doc.title)))
+            .arg(format!(
+                "--input=seamless={}",
+                if doc.seamless { "1" } else { "0" }
+            ))
+            .arg(&tmp_pdf);
+        run_with_timeout(
+            cmd,
+            TYPST_TIMEOUT,
+            MAX_COMPILE_STDOUT,
+            MAX_COMPILE_STDERR,
+            cancel,
+        )
+    };
 
-    let result = run_with_timeout(
-        cmd,
-        TYPST_TIMEOUT,
-        MAX_COMPILE_STDOUT,
-        MAX_COMPILE_STDERR,
-        cancel,
-    );
-    let output = match result {
+    let mut output = match run_once() {
         Ok(output) => output,
         Err(err) => {
             let _ = fs::remove_file(&tmp_pdf);
@@ -1196,11 +1600,36 @@ pub fn compile_untrusted_markdown(
         }
     };
 
+    if !output.status.success() && diagrams.any() {
+        for flags in fallback_diagram_flags(diagrams) {
+            let _ = fs::remove_file(&tmp_pdf);
+            if let Some(token) = cancel {
+                token.check()?;
+            }
+            write_untrusted_inputs_with_flags(doc, work_dir, flags)?;
+            let retry = match run_once() {
+                Ok(out) => out,
+                Err(err) => {
+                    let _ = fs::remove_file(&tmp_pdf);
+                    return Err(err);
+                }
+            };
+            if retry.status.success() {
+                output = retry;
+                break;
+            }
+        }
+    }
+
     if !output.status.success() {
         let _ = fs::remove_file(&tmp_pdf);
         bail!(
             "typst: {}",
-            first_error_line(&output.stderr, "typst compilation failed")
+            typst_compile_error(
+                &output.stderr,
+                "typst compilation failed",
+                diagrams.has_mermaid
+            )
         );
     }
     if !tmp_pdf.is_file() {
@@ -1771,6 +2200,94 @@ Hello from hoja: $E = mc^2$.
                 "slices must cover the whole page: {covered} vs {highest}"
             );
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_diagram_support_injects_imports_only_when_needed() {
+        let none = with_diagram_support(
+            UNTRUSTED_WRAPPER,
+            crate::diagram::MarkdownDiagrams::default(),
+            true,
+        );
+        assert_eq!(none, UNTRUSTED_WRAPPER);
+
+        let both = with_diagram_support(
+            UNTRUSTED_WRAPPER,
+            crate::diagram::MarkdownDiagrams {
+                has_mermaid: true,
+                has_dot: true,
+            },
+            true,
+        );
+        assert!(both.contains("@preview/merman:0.6.0"));
+        assert!(both.contains("@preview/diagraph:0.3.8"));
+        assert!(both.contains("math-mode: \"text\""));
+        assert!(both.contains("it.text.len() <= 65536"));
+        assert!(both.contains("raw-typst: false"));
+    }
+
+    #[test]
+    fn compiles_standalone_mermaid_and_dot_when_typst_available() {
+        if !typst_available() {
+            return;
+        }
+        let dir = temp_work_dir("diagrams");
+        let mmd = dir.join("seq.mmd");
+        fs::write(
+            &mmd,
+            "sequenceDiagram\n  participant Agent\n  participant Daemon\n  Agent->>Daemon: start '#done'\n  Daemon-->>Agent: ready\n",
+        )
+        .unwrap();
+        let mmd_pdf = compile_mermaid(&mmd).expect("compile mermaid");
+        let mmd_bytes = fs::read(&mmd_pdf).unwrap();
+        assert!(mmd_bytes.starts_with(b"%PDF-"));
+
+        // Second call hits the content-fresh cache.
+        let mmd_pdf_cached = compile_mermaid(&mmd).expect("cached mermaid");
+        assert_eq!(mmd_pdf, mmd_pdf_cached);
+
+        let dot = dir.join("graph.dot");
+        fs::write(&dot, "digraph G { rankdir=LR; A -> B; }\n").unwrap();
+        let dot_pdf = compile_dot(&dot).expect("compile dot");
+        assert!(fs::read(&dot_pdf).unwrap().starts_with(b"%PDF-"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dot_pdf).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Regression test (P2): editing a valid DOT file to invalid syntax must fail
+        // on EVERY subsequent compile instead of returning a stale cached PDF.
+        fs::write(&dot, "digraph G { broken {{{\n").unwrap();
+        assert!(compile_dot(&dot).is_err(), "first invalid rebuild must fail");
+        assert!(
+            compile_dot(&dot).is_err(),
+            "second invalid rebuild must also fail and never return stale cache"
+        );
+
+        // Markdown with both Mermaid and Graphviz compiles cleanly.
+        let md = dir.join("rfc.md");
+        fs::write(
+            &md,
+            "# RFC\n\n```mermaid\nsequenceDiagram\n  A->>B: selector '#done'\n```\n\n```dot\ndigraph { x -> y }\n```\n",
+        )
+        .unwrap();
+        let md_pdf = compile_markdown(&md).expect("compile markdown with diagrams");
+        assert!(fs::read(&md_pdf).unwrap().starts_with(b"%PDF-"));
+
+        // Broken DOT snippet inside Markdown degrades gracefully instead of failing the document.
+        let broken_md = dir.join("broken-dot.md");
+        fs::write(
+            &broken_md,
+            "# RFC\n\n```dot\nnot valid graphviz {{{{\n```\n",
+        )
+        .unwrap();
+        let fallback_pdf =
+            compile_markdown(&broken_md).expect("markdown with broken dot falls back cleanly");
+        assert!(fs::read(&fallback_pdf).unwrap().starts_with(b"%PDF-"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

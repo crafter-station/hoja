@@ -12,7 +12,7 @@ const DOCS_PAGE_ID = `${SITE_URL}/docs#page`;
 const DOCS_BREADCRUMB_ID = `${SITE_URL}/docs#breadcrumb`;
 
 const DOCS_DESCRIPTION =
-  "Start your first five-minute study session with hoja v0.2.1: open PDFs, arXiv papers, web articles, EPUBs, and Typst, connect Claude Code, Codex, or fx, and export to Obsidian.";
+  "Start your first five-minute study session with hoja v0.2.2: open PDFs, arXiv papers, web articles, EPUBs, Typst, and Mermaid/Graphviz diagrams, connect Claude Code, Codex, or fx, and export to Obsidian.";
 
 const DOCS_GRAPH = {
   "@context": "https://schema.org",

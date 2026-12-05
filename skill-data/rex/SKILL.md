@@ -82,8 +82,11 @@ After `hoja rex install`, the palette (`Cmd+Shift+P`) offers:
 | --- | --- |
 | `Hoja: Open PDF / Paper / File` | Reuses the live reader anchored to this pane, otherwise opens a split |
 | `Hoja: Open Side-by-Side (New Split)` | Always a new split, for two papers next to each other |
-| `Hoja: Watch File (Live LaTeX / Markdown)` | New split with `--watch` |
+| `Hoja: Watch File (Live LaTeX / Markdown)` | New split with `--watch` (`.md`, `.tex`, `.typ`, `.mmd`, `.dot`, `.pdf`) |
 | `Hoja: Open arXiv Paper or PDF URL` | Reuses the live reader, otherwise opens a split |
+| `Hoja: Preview Diagram` | Scans the current pane (with clipboard fallback) for Mermaid or Graphviz diagrams and opens a Quick Look floating layer (`q` dismisses) |
+| `Hoja: Open Diagram in Split` | Scans the current pane (with clipboard fallback) and opens the diagram in the anchored `hoja` side split |
+| `Hoja: Preview Diagram from Clipboard` | Renders a Mermaid or Graphviz diagram from the clipboard in a Quick Look floating layer |
 | `Hoja: Switch Document` | Picks from the open stack and switches |
 | `Hoja: Doctor` | Runs `hoja doctor` in a split |
 

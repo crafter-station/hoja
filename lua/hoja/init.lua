@@ -16,6 +16,10 @@ end
 
 local function json_decode(text)
   if type(text) ~= "string" then return nil end
+  if type(rex) == "table" and type(rex.json) == "table" and type(rex.json.decode) == "function" then
+    local ok, native = pcall(rex.json.decode, text)
+    if ok and native ~= nil then return native end
+  end
   local pos = 1
   local escapes = {
     ['"'] = '"', ["\\"] = "\\", ["/"] = "/",
@@ -267,7 +271,10 @@ function M.setup(opts)
   end
 
   local function open_split(ctx, label, command, dir, env)
-    local options = { command = command }
+    local options = { command = command, exit = { on_completion = true } }
+    if type(command) == "table" and type(command[1]) == "string" and command[1]:sub(1, 1) == "/" then
+      options.shell = "none"
+    end
     if dir ~= nil and dir ~= "" then options.cwd = dir end
     if env ~= nil and next(env) ~= nil then options.env = env end
     local layout = { block = { flavor = SHELL, label = label, options = options } }
@@ -284,6 +291,102 @@ function M.setup(opts)
       layout = layout,
     }
     if err ~= nil then error("hoja: couldn't open a split: " .. tostring(err), 0) end
+  end
+
+  local function open_float(ctx, label, command, dir, env, bounds)
+    local options = { command = command, exit = { on_completion = true } }
+    if type(command) == "table" and type(command[1]) == "string" and command[1]:sub(1, 1) == "/" then
+      options.shell = "none"
+    end
+    if dir ~= nil and dir ~= "" then options.cwd = dir end
+    if env ~= nil and next(env) ~= nil then options.env = env end
+    local layout = { block = { flavor = SHELL, label = label, options = options } }
+    if type(rex.session) == "table" and type(rex.session.new_layer) == "function" then
+      local _, err = rex.session.new_layer{
+        bounds = bounds or opts.diagram_bounds or { 0.06, 0.05, 0.88, 0.90 },
+        focus = true,
+        layout = layout,
+      }
+      if err == nil then return end
+    end
+    open_split(ctx, label, command, dir, env)
+  end
+
+  local function capture_pane_tail(ctx, max_bytes)
+    if ctx == nil or ctx.block_id == nil then return nil end
+    local limit = max_bytes or 262144
+    local res = rex.block.call(TERMINAL, "format", {
+      block_id = ctx.block_id,
+      format = "text",
+      unwrap = true,
+      trim = true,
+      max_bytes = limit,
+    })
+    if type(res) ~= "table" then return nil end
+    local content = res.content
+    if type(content) ~= "string" then return nil end
+    if res.id == nil or res.eof == true or type(res.total) ~= "number" or res.total <= #content then
+      return content
+    end
+    local offset = math.max(0, res.total - limit)
+    local chunks = {}
+    for _ = 1, 8 do
+      local chunk = rex.block.call(TERMINAL, "blob_read", {
+        block_id = ctx.block_id,
+        id = res.id,
+        offset = offset,
+        max_bytes = limit,
+      })
+      if type(chunk) ~= "table" or type(chunk.data) ~= "string" then break end
+      chunks[#chunks + 1] = chunk.data
+      offset = offset + #chunk.data
+      if chunk.eof == true or #chunk.data == 0 then break end
+    end
+    if #chunks > 0 then
+      return table.concat(chunks)
+    end
+    return content
+  end
+
+  local function scan_diagrams_from_text(dir, text)
+    if type(text) ~= "string" or text == "" then return {} end
+    local opts_exec = { timeout = 5, stdin = text }
+    if dir ~= nil and dir ~= "" then opts_exec.cwd = dir end
+    local res = rex.exec(argv("diagram", "scan", "--json"), opts_exec)
+    if res == nil or not res.ok then return {} end
+    local decoded = json_decode(res.stdout or "")
+    if type(decoded) ~= "table" or type(decoded.diagrams) ~= "table" then return {} end
+    return decoded.diagrams
+  end
+
+  local function scan_diagrams_from_clipboard(dir)
+    local opts_exec = { timeout = 3 }
+    if dir ~= nil and dir ~= "" then opts_exec.cwd = dir end
+    local res = rex.exec(argv("diagram", "scan", "--clipboard", "--json"), opts_exec)
+    if res == nil or not res.ok then return {} end
+    local decoded = json_decode(res.stdout or "")
+    if type(decoded) ~= "table" or type(decoded.diagrams) ~= "table" then return {} end
+    return decoded.diagrams
+  end
+
+  local function stage_diagram(dir, item)
+    local args = argv("diagram", "stage", "--kind", tostring(item.kind or "mermaid"), "--json")
+    if type(item.title) == "string" and item.title ~= "" then
+      args[#args + 1] = "--title"
+      args[#args + 1] = item.title
+    end
+    local opts_exec = { timeout = 5, stdin = tostring(item.source or "") }
+    if dir ~= nil and dir ~= "" then opts_exec.cwd = dir end
+    local res = rex.exec(args, opts_exec)
+    if res == nil or not res.ok then
+      local detail = (res and res.stderr or ""):match("^%s*(.-)%s*$")
+      error("hoja: couldn't stage diagram" .. (detail ~= "" and (": " .. detail) or ""), 0)
+    end
+    local decoded = json_decode(res.stdout or "")
+    if type(decoded) ~= "table" or type(decoded.path) ~= "string" or decoded.path == "" then
+      error("hoja: diagram stage returned no path", 0)
+    end
+    return decoded.path
   end
 
   local function with_block(args, block)
@@ -374,8 +477,8 @@ function M.setup(opts)
         end
         local answer = rex.ui.pick{
           title = "Hoja: Open PDF / Paper / File",
-          placeholder = "Pick a PDF, paste an https://...pdf URL, or type an arXiv ID (e.g. 1706.03762), .tex, or .md path",
-          items = list_candidates(dir, { ".pdf", ".md", ".tex" }),
+          placeholder = "Pick a PDF, .md, .tex, .typ, .mmd, .dot, URL, or arXiv ID (e.g. 1706.03762)",
+          items = list_candidates(dir, { ".pdf", ".md", ".tex", ".typ", ".mmd", ".mermaid", ".dot", ".gv" }),
           allow_other = true,
         }
         target = extract_target(answer, dir)
@@ -402,8 +505,8 @@ function M.setup(opts)
         end
         local answer = rex.ui.pick{
           title = "Hoja: Open Side-by-Side (New Split)",
-          placeholder = "Pick a PDF, paste an https://...pdf URL, or type an arXiv ID (e.g. 1706.03762), .tex, or .md path",
-          items = list_candidates(dir, { ".pdf", ".md", ".tex" }),
+          placeholder = "Pick a PDF, .md, .tex, .typ, .mmd, .dot, URL, or arXiv ID (e.g. 1706.03762)",
+          items = list_candidates(dir, { ".pdf", ".md", ".tex", ".typ", ".mmd", ".mermaid", ".dot", ".gv" }),
           allow_other = true,
         }
         target = extract_target(answer, dir)
@@ -429,8 +532,8 @@ function M.setup(opts)
         end
         local answer = rex.ui.pick{
           title = "Hoja: Watch File",
-          placeholder = "Pick a .md, .tex, or .pdf to live-preview",
-          items = list_candidates(dir, { ".md", ".tex", ".pdf" }),
+          placeholder = "Pick a .md, .tex, .typ, .mmd, .dot, or .pdf to live-preview",
+          items = list_candidates(dir, { ".md", ".tex", ".typ", ".mmd", ".mermaid", ".dot", ".gv", ".pdf" }),
           allow_other = true,
         }
         target = extract_target(answer, dir)
@@ -550,6 +653,135 @@ function M.setup(opts)
     end,
   }
 
+  local function preview_diagram(ctx, layout_mode, source_mode)
+    local dir = pane_cwd(ctx)
+    local mode = layout_mode or opts.diagram_layout or "float"
+    local src = source_mode or "auto"
+
+    local candidates = {}
+    local seen_hashes = {}
+
+    local function append_items(list, origin_prefix)
+      if type(list) ~= "table" then return end
+      for _, item in ipairs(list) do
+        if type(item) == "table" and type(item.source) == "string" and item.source ~= "" then
+          local key = tostring(item.hash or (#candidates + 1))
+          if not seen_hashes[key] then
+            seen_hashes[key] = true
+            local sub = tostring(item.subtitle or item.kind or "diagram")
+            if origin_prefix ~= nil and origin_prefix ~= "" then
+              sub = origin_prefix .. " · " .. sub
+            end
+            candidates[#candidates + 1] = {
+              id = tostring(#candidates + 1),
+              title = tostring(item.title or item.diagram_type or "diagram"),
+              subtitle = sub,
+              kind = tostring(item.kind or "mermaid"),
+              diagram_type = tostring(item.diagram_type or "diagram"),
+              source = item.source,
+            }
+          end
+        end
+      end
+    end
+
+    if src == "clipboard" then
+      append_items(scan_diagrams_from_clipboard(dir), "clipboard")
+    elseif src == "pane" then
+      append_items(scan_diagrams_from_text(dir, capture_pane_tail(ctx)), nil)
+    else
+      local pane_items = scan_diagrams_from_text(dir, capture_pane_tail(ctx))
+      append_items(pane_items, nil)
+      if #candidates == 0 then
+        append_items(scan_diagrams_from_clipboard(dir), "clipboard")
+      elseif #candidates > 1 then
+        append_items(scan_diagrams_from_clipboard(dir), "clipboard")
+      end
+    end
+
+    if #candidates == 0 then
+      if src == "clipboard" then
+        error("hoja: no Mermaid or Graphviz diagram found in the clipboard.", 0)
+      elseif src == "pane" then
+        error("hoja: no Mermaid or Graphviz diagram found in this pane.", 0)
+      else
+        error("hoja: no Mermaid or Graphviz diagram found in this pane or clipboard.", 0)
+      end
+    end
+
+    local chosen = candidates[1]
+    if #candidates > 1 and can_pick() then
+      local pick_items = {}
+      for _, item in ipairs(candidates) do
+        pick_items[#pick_items + 1] = {
+          id = item.id,
+          title = item.title,
+          subtitle = item.subtitle,
+        }
+      end
+      local answer = rex.ui.pick{
+        title = mode == "split" and "Hoja: Open Diagram in Split" or "Hoja: Preview Diagram",
+        placeholder = "Newest diagram first. Press Return to open.",
+        items = pick_items,
+      }
+      local picked_id = nil
+      if type(answer) == "table" then
+        picked_id = answer.id or answer.text
+      elseif type(answer) == "string" then
+        picked_id = answer
+      end
+      if picked_id == nil then return end
+      local idx = tonumber(picked_id)
+      if idx == nil or candidates[idx] == nil then return end
+      chosen = candidates[idx]
+    end
+
+    local staged_path = stage_diagram(dir, chosen)
+    local label = chosen.diagram_type ~= "" and chosen.diagram_type or "hoja diagram"
+    if mode == "split" then
+      if forward_to_live(ctx, staged_path, dir) then return end
+      open_split(ctx, label, argv("--", staged_path), dir, anchor_env(ctx))
+    else
+      open_float(ctx, label, argv("--", staged_path), dir, anchor_env(ctx))
+    end
+  end
+
+  rex.action{
+    name = "hoja_diagram",
+    title = "Hoja: Preview Diagram",
+    description = "Scan this pane (or clipboard fallback) for Mermaid or Graphviz diagrams and open a Quick Look floating preview.",
+    category = "Hoja",
+    keywords = "hoja diagram mermaid sequence flowchart graphviz dot peek float preview pane",
+    args = { layout = "string?", source = "string?" },
+    run = function(ctx, args)
+      preview_diagram(ctx, args and args.layout, args and args.source)
+    end,
+  }
+
+  rex.action{
+    name = "hoja_diagram_split",
+    title = "Hoja: Open Diagram in Split",
+    description = "Scan this pane (or clipboard fallback) for Mermaid or Graphviz diagrams and open in the anchored hoja side split.",
+    category = "Hoja",
+    keywords = "hoja diagram mermaid sequence flowchart graphviz dot split stack annotate",
+    args = { source = "string?" },
+    run = function(ctx, args)
+      preview_diagram(ctx, "split", args and args.source)
+    end,
+  }
+
+  rex.action{
+    name = "hoja_diagram_clipboard",
+    title = "Hoja: Preview Diagram from Clipboard",
+    description = "Render a Mermaid or Graphviz diagram from the clipboard in a Quick Look floating preview.",
+    category = "Hoja",
+    keywords = "hoja diagram clipboard paste mermaid sequence flowchart graphviz dot",
+    args = { layout = "string?" },
+    run = function(ctx, args)
+      preview_diagram(ctx, args and args.layout, "clipboard")
+    end,
+  }
+
   rex.action{
     name = "hoja_doctor",
     title = "Hoja: Doctor",
@@ -563,6 +795,14 @@ function M.setup(opts)
       open_split(ctx, "hoja doctor", cmd, dir)
     end,
   }
+
+  if type(opts.keys) == "table" then
+    if opts.keys.diagram then rex.bind(opts.keys.diagram, "hoja_diagram") end
+    if opts.keys.diagram_split then rex.bind(opts.keys.diagram_split, "hoja_diagram_split") end
+    if opts.keys.diagram_clipboard then rex.bind(opts.keys.diagram_clipboard, "hoja_diagram_clipboard") end
+    if opts.keys.open then rex.bind(opts.keys.open, "hoja_open") end
+    if opts.keys.watch then rex.bind(opts.keys.watch, "hoja_watch") end
+  end
 end
 
 return M

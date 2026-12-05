@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 
 use crate::cancel::CancelToken;
 use crate::compile::{
-    SourceKind, compile_markdown_with_cancel, compile_tex_with_cancel, compile_typst_with_cancel,
+    SourceKind, compile_dot_with_cancel, compile_markdown_with_cancel, compile_mermaid_with_cancel,
+    compile_tex_with_cancel, compile_typst_with_cancel,
 };
 use crate::web_article;
 
@@ -864,6 +865,36 @@ pub fn resolve_source_with(input: &str, opts: &ResolveOptions<'_>) -> Result<Res
                     pdf_path: pdf,
                     watch_path: Some(canonical),
                     kind: SourceKind::Typst,
+                    display_title,
+                    state_key,
+                })
+            }
+            "mmd" | "mermaid" => {
+                progress(
+                    &format!("rendering {display_title} (mermaid) with typst ... "),
+                    opts,
+                );
+                let pdf = compile_mermaid_with_cancel(&canonical, opts.cancel)?;
+                progress_ok(opts);
+                Ok(ResolvedSource {
+                    pdf_path: pdf,
+                    watch_path: Some(canonical),
+                    kind: SourceKind::Mermaid,
+                    display_title,
+                    state_key,
+                })
+            }
+            "dot" | "gv" => {
+                progress(
+                    &format!("rendering {display_title} (graphviz) with typst ... "),
+                    opts,
+                );
+                let pdf = compile_dot_with_cancel(&canonical, opts.cancel)?;
+                progress_ok(opts);
+                Ok(ResolvedSource {
+                    pdf_path: pdf,
+                    watch_path: Some(canonical),
+                    kind: SourceKind::Dot,
                     display_title,
                     state_key,
                 })
@@ -1735,5 +1766,41 @@ mod tests {
             resolve_location("https://example.com/dir/page", "a//b").expect("resolve"),
             "https://example.com/dir/a//b"
         );
+    }
+
+    #[test]
+    fn resolve_source_with_dispatches_mermaid_and_dot_files() {
+        if !typst_available() {
+            return;
+        }
+        let dir = temp_dir("diagram-dispatch");
+        let mmd = dir.join("events.mmd");
+        fs::write(&mmd, "flowchart LR\n  A[Start] --> B[End]\n").expect("write mmd");
+        let mmd_canon = fs::canonicalize(&mmd).expect("canonical mmd");
+        let token = CancelToken::new();
+        let resolved_mmd = resolve_source_with(
+            mmd_canon.to_str().expect("utf8 path"),
+            &ResolveOptions::tui(&token),
+        )
+        .expect("resolve mermaid");
+        assert_eq!(resolved_mmd.kind, SourceKind::Mermaid);
+        assert_eq!(resolved_mmd.watch_path.as_deref(), Some(mmd_canon.as_path()));
+        assert_eq!(resolved_mmd.display_title, "events.mmd");
+        assert!(fs::read(&resolved_mmd.pdf_path).unwrap().starts_with(b"%PDF-"));
+
+        let dot = dir.join("flow.dot");
+        fs::write(&dot, "digraph G { A -> B; }\n").expect("write dot");
+        let dot_canon = fs::canonicalize(&dot).expect("canonical dot");
+        let resolved_dot = resolve_source_with(
+            dot_canon.to_str().expect("utf8 path"),
+            &ResolveOptions::tui(&token),
+        )
+        .expect("resolve dot");
+        assert_eq!(resolved_dot.kind, SourceKind::Dot);
+        assert_eq!(resolved_dot.watch_path.as_deref(), Some(dot_canon.as_path()));
+        assert_eq!(resolved_dot.display_title, "flow.dot");
+        assert!(fs::read(&resolved_dot.pdf_path).unwrap().starts_with(b"%PDF-"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

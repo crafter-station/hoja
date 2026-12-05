@@ -68,6 +68,20 @@ fn find_rex_cli() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    if let Some(data_dir) = dirs::data_local_dir() {
+        let bundled = data_dir
+            .join("com.superlogical.rex")
+            .join("RexServer")
+            .join("Versions")
+            .join("Current")
+            .join("Rex Server.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("rex");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
     for candidate in [
         "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
         "/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",

@@ -272,7 +272,7 @@ export const CHANGELOG_DOC: EditorialDoc = {
   titleEmphasis: "hoja.",
   metaTitle: `Changelog: What's New in hoja v${VERSION}`,
   description:
-    "Verified release notes for hoja v0.2.1, v0.2.0, and v0.1.0 covering link hints, web articles, EPUB, Typst, cross-stack search, layered agent annotations, Obsidian export, and GPU scrolling.",
+    "Verified release notes for hoja v0.2.2, v0.2.1, v0.2.0, and v0.1.0 covering Mermaid and Graphviz diagrams, Rex Quick Look preview, link hints, web articles, EPUB, Typst, cross-stack search, layered agent annotations, Obsidian export, and GPU scrolling.",
   lead: "Every milestone shipped in the single MIT-licensed Rust binary, verified directly against the repository history.",
   badges: ["MIT", "Rust", `Latest v${VERSION}`],
   breadcrumbs: [
@@ -283,8 +283,33 @@ export const CHANGELOG_DOC: EditorialDoc = {
   next: { label: "About & FAQ", path: "/about" },
   sections: [
     {
+      id: "v0-2-2",
+      kicker: "v0.2.2 · Latest",
+      title: "Mermaid & Graphviz diagrams,",
+      emphasis: "and Rex Quick Look.",
+      blocks: [
+        {
+          type: "list",
+          items: [
+            {
+              lead: "Native Mermaid & Graphviz rendering",
+              text: "Renders Mermaid (.mmd/.mermaid and fenced blocks via @preview/merman:0.6.0 WASM) and Graphviz DOT (.dot/.gv via @preview/diagraph:0.3.8 with math-mode: text) on demand in standalone files, Markdown RFCs, and web articles, with column-wrapped sequence diagrams and high-contrast Silver Point theming.",
+            },
+            {
+              lead: "hoja diagram CLI (scan, stage, open)",
+              text: "Extracts newest-first Mermaid and Graphviz diagrams from terminal scrollback (fx box-drawing rules, Markdown fences, bare headers) or clipboard, stages private 0600 content-addressed files, and opens directly in hoja.",
+            },
+            {
+              lead: "Rex Quick Look & split diagram actions",
+              text: "Adds Hoja: Preview Diagram (centered 88% floating layer with q dismiss and multipage blob_read tail capture), Hoja: Open Diagram in Split (reusing HOJA_ANCHOR), and Hoja: Preview Diagram from Clipboard.",
+            },
+          ],
+        },
+      ],
+    },
+    {
       id: "v0-2-1",
-      kicker: "v0.2.1 · Latest",
+      kicker: "v0.2.1",
       title: "Citations, web/EPUB/Typst,",
       emphasis: "and cross-stack search.",
       blocks: [

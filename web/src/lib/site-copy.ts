@@ -4,8 +4,8 @@ export const CRATES_URL = "https://crates.io/crates/hoja";
 export const NPM_URL = "https://www.npmjs.com/package/@crafter/hoja";
 export const BREW_TAP_URL = "https://github.com/crafter-station/homebrew-tap";
 
-export const VERSION = "0.2.1";
-export const LAST_MODIFIED = "2026-11-30";
+export const VERSION = "0.2.2";
+export const LAST_MODIFIED = "2026-12-05";
 
 export const CANONICAL_ONE_LINER =
   "Terminal reader for PDFs, arXiv papers, web articles, EPUB, Typst, and LaTeX built for you and your coding agent, in Ghostty and Rex.";

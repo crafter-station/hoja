@@ -663,8 +663,8 @@ set -g allow-passthrough on`,
     titleEmphasis: "and security reference.",
     metaTitle: "CLI Flags, Exit Codes & Controls Reference",
     description:
-      "Every hoja CLI flag, subcommand (annot, ctl, skills, rex, setup, doctor), exit code (0 to 4), keyboard shortcut, and file security guarantee in v0.2.1.",
-    lead: "Every flag, subcommand, exit code, keyboard shortcut, and storage path shipped in hoja v0.2.1.",
+      "Every hoja CLI flag, subcommand (diagram, annot, ctl, skills, rex, setup, doctor), exit code (0 to 4), keyboard shortcut, and file security guarantee in v0.2.2.",
+    lead: "Every flag, subcommand, exit code, keyboard shortcut, and storage path shipped in hoja v0.2.2.",
     badges: [
       "Exit codes 0–4",
       "Dvorak-friendly keys",
@@ -691,7 +691,7 @@ set -g allow-passthrough on`,
             rows: [
               [
                 "[SOURCE]...",
-                "PDF, .tex, .md, .typ, .epub path, http(s) PDF/article URL, or arXiv ID/URL",
+                "PDF, .tex, .md, .typ, .mmd, .dot, .epub path, http(s) PDF/article URL, or arXiv ID/URL",
               ],
               [
                 "--paper",
@@ -699,7 +699,7 @@ set -g allow-passthrough on`,
               ],
               [
                 "-w, --watch",
-                "Watch local .tex, .md, .typ, or .pdf for changes and reload live",
+                "Watch local .tex, .md, .typ, .mmd, .dot, or .pdf for changes and reload live",
               ],
               [
                 "--password <PASS>",
@@ -822,7 +822,7 @@ set -g allow-passthrough on`,
     metaTitle: "Troubleshooting Guide",
     description:
       "Exact fixes for libpdfium setup, blank frames in tmux, OSC 10/11 theme colors, Typst and tectonic compilers, DRM EPUB errors, HOJA_DATA_DIR, and exit codes 3 and 4.",
-    lead: "Every known symptom mapped to its exact diagnostic command and fix from hoja v0.2.1.",
+    lead: "Every known symptom mapped to its exact diagnostic command and fix from hoja v0.2.2.",
     badges: ["hoja doctor", "Exit 3 & 4", "tmux", `v${VERSION}`],
     breadcrumbs: [
       { name: "hoja", path: "/" },

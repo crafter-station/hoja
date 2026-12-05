@@ -58,7 +58,7 @@ export const CORE_ROUTES: readonly RouteEntry[] = [
     path: "/changelog",
     label: "Changelog",
     description:
-      "Release history for hoja from v0.1.0 through v0.2.1 with verified features and capabilities.",
+      "Release history for hoja from v0.1.0 through v0.2.2 with verified features and capabilities.",
     changeFrequency: "weekly",
     priority: 0.75,
     markdownPath: "/changelog.md",

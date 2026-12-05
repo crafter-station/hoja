@@ -1,6 +1,6 @@
 {
   "name": "@crafter/hoja",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Terminal reader for PDFs, arXiv papers, web articles, EPUB, Typst, and LaTeX built for you and your coding agent",
   "license": "MIT",
   "type": "module",
