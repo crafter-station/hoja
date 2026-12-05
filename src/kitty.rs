@@ -52,7 +52,7 @@ fn emit_apc(out: &mut impl Write, apc: &str) -> io::Result<()> {
     emit_apc_mode(out, apc, tmux_active())
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalMetrics {
     pub cols: u16,
     pub rows: u16,
@@ -63,7 +63,7 @@ pub struct TerminalMetrics {
 }
 
 impl TerminalMetrics {
-    pub fn query() -> Self {
+    fn query_raw() -> (Self, bool) {
         let mut ws = libc::winsize {
             ws_row: 0,
             ws_col: 0,
@@ -75,12 +75,13 @@ impl TerminalMetrics {
 
         let cols = if ok && ws.ws_col > 0 { ws.ws_col } else { 80 };
         let rows = if ok && ws.ws_row > 0 { ws.ws_row } else { 24 };
-        let width_px = if ok && ws.ws_xpixel > 0 {
+        let has_px = ok && ws.ws_xpixel > 0 && ws.ws_ypixel > 0;
+        let width_px = if has_px {
             ws.ws_xpixel as u32
         } else {
             cols as u32 * 10
         };
-        let height_px = if ok && ws.ws_ypixel > 0 {
+        let height_px = if has_px {
             ws.ws_ypixel as u32
         } else {
             rows as u32 * 20
@@ -89,14 +90,52 @@ impl TerminalMetrics {
         let cell_w = (width_px / cols.max(1) as u32).max(1);
         let cell_h = (height_px / rows.max(1) as u32).max(1);
 
-        Self {
-            cols,
-            rows,
-            width_px,
-            height_px,
-            cell_w,
-            cell_h,
+        (
+            Self {
+                cols,
+                rows,
+                width_px,
+                height_px,
+                cell_w,
+                cell_h,
+            },
+            has_px,
+        )
+    }
+
+    pub fn query() -> Self {
+        Self::query_raw().0
+    }
+
+    /// Waits briefly for newly spawned multiplexer panes (which often boot at a
+    /// placeholder 80x24 / 640x384 PTY before the GUI client sends its first
+    /// resize) so frame 1 paints at the real pane size without a layout shift.
+    pub fn settle_initial(max_wait: Duration) -> Self {
+        let (initial, has_px) = Self::query_raw();
+        let looks_placeholder = !has_px
+            || (initial.cols == 80
+                && initial.rows == 24
+                && initial.cell_w == 8
+                && initial.cell_h == 16);
+        if !looks_placeholder || !io::stdout().is_terminal() {
+            return initial;
         }
+        let deadline = std::time::Instant::now() + max_wait;
+        let mut latest = initial;
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            let (cur, cur_px) = Self::query_raw();
+            if cur != initial || (cur_px && !has_px) {
+                latest = cur;
+                let settle_end = std::time::Instant::now() + Duration::from_millis(25);
+                while std::time::Instant::now() < settle_end {
+                    std::thread::sleep(Duration::from_millis(10));
+                    latest = Self::query();
+                }
+                break;
+            }
+        }
+        latest
     }
 }
 

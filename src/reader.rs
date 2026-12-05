@@ -2793,7 +2793,7 @@ pub fn run_reader(
     let stack_name = shelf::stack_name_for_dir(&cwd);
     let stack = shelf::load_stack(&shelf_dir, &stack_key);
     let annot_dir = Some(annotations::annotations_dir()?);
-    let boot = TerminalMetrics::query();
+    let boot = TerminalMetrics::settle_initial(Duration::from_millis(140));
     let boot_canvas_rows = boot.rows.saturating_sub(1).max(1);
     let boot_view_w = (boot.cols as u32 * boot.cell_w).max(1);
     let boot_view_h = (boot_canvas_rows as u32 * boot.cell_h).max(1);
@@ -2921,9 +2921,18 @@ pub fn run_reader(
     let _ = shelf::record_recent(&shelf_dir, stack_entry_for(&sessions[active_idx]));
 
     let _guard = TerminalGuard::enter()?;
+    let mut last_metrics: Option<TerminalMetrics> = None;
 
     loop {
         let metrics = TerminalMetrics::query();
+        if last_metrics.is_some_and(|prev| prev != metrics) {
+            burst_gate.reset();
+            drag = None;
+            smooth_target = None;
+            need_clear = true;
+            need_draw = true;
+        }
+        last_metrics = Some(metrics);
         let rail_cols = effective_rail_cols(metrics.cols, rail_pinned, rail_visible);
         rail_visible = rail_cols > 0;
         let canvas_cols = metrics.cols.saturating_sub(rail_cols).max(1);

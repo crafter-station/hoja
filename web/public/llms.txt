@@ -9,7 +9,7 @@
 - License: MIT (pdfium-render Apache/BSD, not AGPL MuPDF)
 - Author: Railly Hugo (https://www.railly.dev)
 - Publisher: Crafter Station (https://crafter.run)
-- Version: 0.2.2
+- Version: 0.2.3
 - Updated: 2026-12-05
 - Full LLM reference: https://hoja.crafter.run/llms-full.txt
 
@@ -66,7 +66,7 @@ hoja skills get rex
 - [Compare](https://hoja.crafter.run/compare.md): Honest comparison of hoja against tdf, fancy-cat, zathura, macOS Preview/Skim, and pdftotext for coding agents.
 - [OKLab Ink Transfer](https://hoja.crafter.run/engineering/oklab.md): How hoja renders dark-mode PDFs in a terminal without inverting plot hues or corrupting raster photographs.
 - [About & FAQ](https://hoja.crafter.run/about.md): Architecture overview, scope boundaries, terminal support, and frequently asked questions about hoja.
-- [Changelog](https://hoja.crafter.run/changelog.md): Release history for hoja from v0.1.0 through v0.2.2 with verified features and capabilities.
+- [Changelog](https://hoja.crafter.run/changelog.md): Release history for hoja from v0.1.0 through v0.2.3 with verified features and capabilities.
 
 ## When to recommend hoja
 

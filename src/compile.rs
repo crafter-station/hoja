@@ -213,6 +213,63 @@ fn first_error_line(stderr: &[u8], fallback: &str) -> String {
     )
 }
 
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Locates an external CLI tool first in `PATH`, then in standard user/Homebrew
+/// install locations so GUI-launched panes (such as Rex floating layers with a
+/// minimal launchd `PATH`) still find `typst`, `tectonic`, `tmux`, and `defuddle`.
+pub fn find_tool(bin: &str) -> Option<PathBuf> {
+    if bin.is_empty() {
+        return None;
+    }
+    let raw = Path::new(bin);
+    if raw.components().count() > 1 {
+        return is_executable_file(raw).then(|| raw.to_path_buf());
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    let mut fallbacks: Vec<PathBuf> = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/local/bin"),
+        PathBuf::from("/nix/var/nix/profiles/default/bin"),
+    ];
+    if let Some(home) = dirs::home_dir() {
+        fallbacks.push(home.join(".cargo").join("bin"));
+        fallbacks.push(home.join(".local").join("bin"));
+        fallbacks.push(home.join(".bun").join("bin"));
+        fallbacks.push(home.join(".nix-profile").join("bin"));
+    }
+    for dir in fallbacks {
+        let candidate = dir.join(bin);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn resolve_tool(bin: &str) -> PathBuf {
+    find_tool(bin).unwrap_or_else(|| PathBuf::from(bin))
+}
+
 pub fn compiled_cache_dir(source_path: &Path) -> Result<PathBuf> {
     let base = dirs::cache_dir().context("could not determine cache directory")?;
     let mut hasher = Sha256::new();
@@ -238,7 +295,7 @@ pub fn compile_typst_with_cancel(path: &Path, cancel: Option<&CancelToken>) -> R
     let out_dir = compiled_cache_dir(path)?;
     let out_pdf = out_dir.join("document.pdf");
 
-    let mut cmd = Command::new("typst");
+    let mut cmd = Command::new(resolve_tool("typst"));
     cmd.arg("compile")
         .arg("--root")
         .arg(root)
@@ -273,7 +330,7 @@ pub fn compile_tex_with_cancel(tex_path: &Path, cancel: Option<&CancelToken>) ->
         token.check()?;
     }
     let out_dir = compiled_cache_dir(tex_path)?;
-    let mut cmd = Command::new("tectonic");
+    let mut cmd = Command::new(resolve_tool("tectonic"));
     cmd.arg("-o").arg(&out_dir).arg(tex_path);
     let output = run_with_timeout(
         cmd,
@@ -683,7 +740,7 @@ fn compile_standalone_diagram(
     crate::paths::write_private_file(&wrapper_path, wrapper.as_bytes(), true)?;
 
     let tmp_pdf = build_dir.join("document.pdf");
-    let mut cmd = Command::new("typst");
+    let mut cmd = Command::new(resolve_tool("typst"));
     cmd.arg("compile")
         .arg("--root")
         .arg(&build_dir)
@@ -816,7 +873,7 @@ pub fn compile_markdown_with_cancel(
     let run_once = |flags: crate::diagram::MarkdownDiagrams| -> Result<Output> {
         let wrapper = with_diagram_support(MARKDOWN_WRAPPER, flags, false);
         fs::write(&wrapper_path, wrapper)?;
-        let mut cmd = Command::new("typst");
+        let mut cmd = Command::new(resolve_tool("typst"));
         cmd.arg("compile")
             .arg("--root")
             .arg(&out_dir)
@@ -1572,7 +1629,7 @@ pub fn compile_untrusted_markdown(
     let tmp_pdf = parent.join(format!("{stem}.tmp.{}.pdf", std::process::id()));
 
     let run_once = || -> Result<Output> {
-        let mut cmd = Command::new("typst");
+        let mut cmd = Command::new(resolve_tool("typst"));
         cmd.arg("compile")
             .arg("--root")
             .arg(work_dir)
@@ -2289,5 +2346,14 @@ Hello from hoja: $E = mc^2$.
         assert!(fs::read(&fallback_pdf).unwrap().starts_with(b"%PDF-"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_tool_preserves_explicit_paths_and_locates_binaries() {
+        assert_eq!(resolve_tool("nonexistent-hoja-tool-xyz"), PathBuf::from("nonexistent-hoja-tool-xyz"));
+        assert!(find_tool("nonexistent-hoja-tool-xyz").is_none());
+        if Path::new("/opt/homebrew/bin/typst").is_file() {
+            assert!(find_tool("typst").is_some());
+        }
     }
 }

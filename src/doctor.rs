@@ -11,7 +11,10 @@ use crate::setup::find_pdfium_lib;
 use crate::theme::{ThemeSource, probe_theme};
 
 fn command_version(bin: &str) -> Option<String> {
-    let out = Command::new(bin).arg("--version").output().ok()?;
+    let out = Command::new(crate::compile::resolve_tool(bin))
+        .arg("--version")
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -20,7 +23,7 @@ fn command_version(bin: &str) -> Option<String> {
 }
 
 fn allow_passthrough_line() -> String {
-    let mut cmd = Command::new("tmux");
+    let mut cmd = Command::new(crate::compile::resolve_tool("tmux"));
     cmd.arg("show").arg("-gv").arg("allow-passthrough");
     let value =
         match crate::compile::run_with_timeout(cmd, Duration::from_secs(2), 4096, 4096, None) {

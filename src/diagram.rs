@@ -1177,7 +1177,7 @@ pub fn read_clipboard() -> Result<String> {
 
     let mut last_err = None;
     for &(bin, args) in candidates {
-        let mut cmd = Command::new(bin);
+        let mut cmd = Command::new(crate::compile::resolve_tool(bin));
         cmd.args(args);
         match run_with_timeout(cmd, CLIPBOARD_TIMEOUT, MAX_SCAN_BYTES, 16 * 1024, None) {
             Ok(out) if out.status.success() => {

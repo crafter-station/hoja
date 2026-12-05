@@ -270,7 +270,36 @@ function M.setup(opts)
     return out
   end
 
+  local function pane_size(ctx)
+    if ctx == nil or ctx.block_id == nil then return nil end
+    local cur = rex.block.call(TERMINAL, "size", { block_id = ctx.block_id })
+    if type(cur) ~= "table" or type(cur.columns) ~= "number" or type(cur.rows) ~= "number" then
+      return nil
+    end
+    if cur.columns <= 0 or cur.rows <= 0 then return nil end
+    return cur
+  end
+
+  local function presize_block(cur, created, w_frac, h_frac)
+    if cur == nil then return end
+    if type(created) ~= "table" or type(created.block_ids) ~= "table" then return end
+    local new_id = created.block_ids[1]
+    if type(new_id) ~= "string" or new_id == "" then return end
+    local req = {
+      block_id = new_id,
+      columns = math.max(20, math.floor(cur.columns * (w_frac or 0.5))),
+      rows = math.max(10, math.floor(cur.rows * (h_frac or 1.0))),
+    }
+    if type(cur.cell_width_px) == "number" and cur.cell_width_px > 0
+      and type(cur.cell_height_px) == "number" and cur.cell_height_px > 0 then
+      req.cell_width_px = cur.cell_width_px
+      req.cell_height_px = cur.cell_height_px
+    end
+    pcall(rex.block.call, TERMINAL, "resize", req)
+  end
+
   local function open_split(ctx, label, command, dir, env)
+    local cur = pane_size(ctx)
     local options = { command = command, exit = { on_completion = true } }
     if type(command) == "table" and type(command[1]) == "string" and command[1]:sub(1, 1) == "/" then
       options.shell = "none"
@@ -283,7 +312,7 @@ function M.setup(opts)
       if err ~= nil then error("hoja: couldn't open a tab: " .. tostring(err), 0) end
       return
     end
-    local _, err = rex.session.new_split{
+    local created, err = rex.session.new_split{
       anchor_id = ctx.block_id,
       direction = "horizontal",
       side = "after",
@@ -291,9 +320,11 @@ function M.setup(opts)
       layout = layout,
     }
     if err ~= nil then error("hoja: couldn't open a split: " .. tostring(err), 0) end
+    presize_block(cur, created, 0.5, 1.0)
   end
 
   local function open_float(ctx, label, command, dir, env, bounds)
+    local cur = pane_size(ctx)
     local options = { command = command, exit = { on_completion = true } }
     if type(command) == "table" and type(command[1]) == "string" and command[1]:sub(1, 1) == "/" then
       options.shell = "none"
@@ -301,13 +332,19 @@ function M.setup(opts)
     if dir ~= nil and dir ~= "" then options.cwd = dir end
     if env ~= nil and next(env) ~= nil then options.env = env end
     local layout = { block = { flavor = SHELL, label = label, options = options } }
+    local rect = bounds or opts.diagram_bounds or { 0.06, 0.05, 0.88, 0.90 }
     if type(rex.session) == "table" and type(rex.session.new_layer) == "function" then
-      local _, err = rex.session.new_layer{
-        bounds = bounds or opts.diagram_bounds or { 0.06, 0.05, 0.88, 0.90 },
+      local created, err = rex.session.new_layer{
+        bounds = rect,
         focus = true,
         layout = layout,
       }
-      if err == nil then return end
+      if err == nil then
+        local wf = type(rect) == "table" and (rect[3] or rect.w) or 0.88
+        local hf = type(rect) == "table" and (rect[4] or rect.h) or 0.90
+        presize_block(cur, created, wf, hf)
+        return
+      end
     end
     open_split(ctx, label, command, dir, env)
   end

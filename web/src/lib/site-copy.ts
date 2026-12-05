@@ -4,7 +4,7 @@ export const CRATES_URL = "https://crates.io/crates/hoja";
 export const NPM_URL = "https://www.npmjs.com/package/@crafter/hoja";
 export const BREW_TAP_URL = "https://github.com/crafter-station/homebrew-tap";
 
-export const VERSION = "0.2.2";
+export const VERSION = "0.2.3";
 export const LAST_MODIFIED = "2026-12-05";
 
 export const CANONICAL_ONE_LINER =

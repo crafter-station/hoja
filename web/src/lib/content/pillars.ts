@@ -272,7 +272,7 @@ export const CHANGELOG_DOC: EditorialDoc = {
   titleEmphasis: "hoja.",
   metaTitle: `Changelog: What's New in hoja v${VERSION}`,
   description:
-    "Verified release notes for hoja v0.2.2, v0.2.1, v0.2.0, and v0.1.0 covering Mermaid and Graphviz diagrams, Rex Quick Look preview, link hints, web articles, EPUB, Typst, cross-stack search, layered agent annotations, Obsidian export, and GPU scrolling.",
+    "Verified release notes for hoja v0.2.3, v0.2.2, v0.2.1, v0.2.0, and v0.1.0 covering zero-layout-shift Rex panes, GUI PATH resolution, Mermaid and Graphviz diagrams, Rex Quick Look preview, link hints, web articles, EPUB, Typst, cross-stack search, layered agent annotations, Obsidian export, and GPU scrolling.",
   lead: "Every milestone shipped in the single MIT-licensed Rust binary, verified directly against the repository history.",
   badges: ["MIT", "Rust", `Latest v${VERSION}`],
   breadcrumbs: [
@@ -283,8 +283,29 @@ export const CHANGELOG_DOC: EditorialDoc = {
   next: { label: "About & FAQ", path: "/about" },
   sections: [
     {
+      id: "v0-2-3",
+      kicker: "v0.2.3 · Latest",
+      title: "Zero-shift Rex launch",
+      emphasis: "and GUI PATH discovery.",
+      blocks: [
+        {
+          type: "list",
+          items: [
+            {
+              lead: "Zero 80x24 layout shift in Rex splits and floats",
+              text: "Pre-sizes newly spawned Rex blocks via com.superlogical.terminal.resize using the source pane's cell metrics, settles placeholder 80x24 PTYs on startup, and detects pixel-metric changes in the main reader loop.",
+            },
+            {
+              lead: "Automatic Homebrew / user bin fallback for GUI panes",
+              text: "Resolves typst, tectonic, tmux, defuddle, and clipboard helpers from PATH and standard user/Homebrew directories (/opt/homebrew/bin, /usr/local/bin, ~/.cargo/bin, ~/.local/bin) so non-interactive Rex panes always find them.",
+            },
+          ],
+        },
+      ],
+    },
+    {
       id: "v0-2-2",
-      kicker: "v0.2.2 · Latest",
+      kicker: "v0.2.2",
       title: "Mermaid & Graphviz diagrams,",
       emphasis: "and Rex Quick Look.",
       blocks: [

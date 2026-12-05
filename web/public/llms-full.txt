@@ -5,7 +5,7 @@
 - Canonical URL: https://hoja.crafter.run
 - Repository: https://github.com/crafter-station/hoja
 - License: MIT
-- Version: 0.2.2
+- Version: 0.2.3
 - Updated: 2026-12-05
 - Compact index: https://hoja.crafter.run/llms.txt
 
@@ -456,7 +456,7 @@ hoja skills get core --full
 - [Compare](https://hoja.crafter.run/compare.md): Honest comparison of hoja against tdf, fancy-cat, zathura, macOS Preview/Skim, and pdftotext for coding agents.
 - [OKLab Ink Transfer](https://hoja.crafter.run/engineering/oklab.md): How hoja renders dark-mode PDFs in a terminal without inverting plot hues or corrupting raster photographs.
 - [About & FAQ](https://hoja.crafter.run/about.md): Architecture overview, scope boundaries, terminal support, and frequently asked questions about hoja.
-- [Changelog](https://hoja.crafter.run/changelog.md): Release history for hoja from v0.1.0 through v0.2.2 with verified features and capabilities.
+- [Changelog](https://hoja.crafter.run/changelog.md): Release history for hoja from v0.1.0 through v0.2.3 with verified features and capabilities.
 - [Formats & Inputs](https://hoja.crafter.run/docs/formats.md): Open local PDFs, remote PDFs, encrypted PDFs, arXiv IDs, web articles via defuddle + Typst, EPUB books, and .typ/.tex/.md files.
 - [Citations & Stack](https://hoja.crafter.run/docs/citations.md): Follow citations with ; link hints, background fetch arXiv mentions, manage a 20-paper stack, and search cross-stack with F.
 - [Coding Agents](https://hoja.crafter.run/docs/agents.md): Connect Claude Code, Codex, or fx via npx skills add crafter-station/hoja, hoja ctl peek/open/search, layered annotations, and 2x equation handoff.

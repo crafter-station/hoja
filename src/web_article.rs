@@ -360,7 +360,7 @@ fn defuddle_markdown(
     if !defuddle_enabled(env.as_deref()) {
         return None;
     }
-    let bin = executable_in_path("defuddle")?;
+    let bin = executable_in_path("defuddle").or_else(|| compile::find_tool("defuddle"))?;
     let html_file = build_dir.join("article.html");
     paths::write_private_file(&html_file, html, true).ok()?;
     let stdout = run_defuddle_bin(&bin, &html_file, build_dir, DEFUDDLE_TIMEOUT, cancel)?;
