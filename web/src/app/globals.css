@@ -75,14 +75,14 @@ body {
   --kbd-bg: #ffffff;
   --toggle-bg: #efeee8;
   --toggle-active-bg: #ffffff;
-  --shadow-code: 0 2px 8px rgba(20, 20, 24, 0.06), 0 1px 2px
-    rgba(20, 20, 24, 0.04);
-  --shadow-terminal: 0 8px 22px rgba(20, 20, 24, 0.1), 0 2px 6px
-    rgba(20, 20, 24, 0.06);
-  --shadow-install: 0 6px 18px rgba(20, 20, 24, 0.08), 0 1px 3px
-    rgba(20, 20, 24, 0.05);
-  --shadow-lifted-crop: 0 6px 16px rgba(20, 20, 24, 0.12), 0 0 0 1px
-    rgba(234, 88, 12, 0.5);
+  --shadow-code:
+    0 2px 8px rgba(20, 20, 24, 0.06), 0 1px 2px rgba(20, 20, 24, 0.04);
+  --shadow-terminal:
+    0 8px 22px rgba(20, 20, 24, 0.1), 0 2px 6px rgba(20, 20, 24, 0.06);
+  --shadow-install:
+    0 6px 18px rgba(20, 20, 24, 0.08), 0 1px 3px rgba(20, 20, 24, 0.05);
+  --shadow-lifted-crop:
+    0 6px 16px rgba(20, 20, 24, 0.12), 0 0 0 1px rgba(234, 88, 12, 0.5);
   --cmd-shadow: 0 2px 8px rgba(20, 20, 24, 0.08);
 
   --mark-surface: #ffffff;
@@ -90,8 +90,8 @@ body {
   --mark-muted: #52525b;
   --mark-faint: #d4d4d8;
 
-  --shadow-sheet: 0 2px 4px rgba(20, 20, 24, 0.06), 0 10px 24px
-    rgba(20, 20, 24, 0.09);
+  --shadow-sheet:
+    0 2px 4px rgba(20, 20, 24, 0.06), 0 10px 24px rgba(20, 20, 24, 0.09);
 }
 
 :root[data-theme="light"] .terminal-live-window,
@@ -115,7 +115,8 @@ body {
 }
 
 :root[data-theme="light"] .hoja-sticky {
-  background: radial-gradient(
+  background:
+    radial-gradient(
       ellipse 62% 58% at 64% 34%,
       var(--desk-glow) 0%,
       transparent 70%
@@ -129,15 +130,14 @@ body {
       ellipse 50% 42% at 50% 94%,
       rgba(234, 88, 12, 0.05) 0%,
       transparent 68%
-    ), var(--bg);
+    ),
+    var(--bg);
 }
 
 :root[data-theme="light"] .desk-grid {
-  background-image: linear-gradient(
-      to right,
-      rgba(20, 20, 24, 0.05) 1px,
-      transparent 1px
-    ), linear-gradient(to bottom, rgba(20, 20, 24, 0.05) 1px, transparent 1px);
+  background-image:
+    linear-gradient(to right, rgba(20, 20, 24, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 20, 24, 0.05) 1px, transparent 1px);
 }
 
 :root[data-theme="light"] .scroll-rail {
@@ -167,7 +167,8 @@ body {
   width: 100%;
   height: 100svh;
   overflow: hidden;
-  background: radial-gradient(
+  background:
+    radial-gradient(
       ellipse 62% 58% at 64% 34%,
       var(--desk-glow) 0%,
       transparent 70%
@@ -181,7 +182,8 @@ body {
       ellipse 50% 42% at 50% 94%,
       rgba(249, 115, 22, 0.055) 0%,
       transparent 68%
-    ), var(--bg);
+    ),
+    var(--bg);
   transition: background-color var(--d-chapter) var(--ease-out);
 }
 
@@ -189,11 +191,8 @@ body {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background-image: linear-gradient(
-      to right,
-      rgba(244, 244, 245, 0.036) 1px,
-      transparent 1px
-    ),
+  background-image:
+    linear-gradient(to right, rgba(244, 244, 245, 0.036) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(244, 244, 245, 0.036) 1px, transparent 1px);
   background-size: 72px 72px;
   mask-image: radial-gradient(
@@ -287,8 +286,9 @@ body {
   letter-spacing: var(--tracking-micro);
   text-transform: uppercase;
   text-decoration: none;
-  transition: color var(--d-hover) var(--ease-out), background-color
-    var(--d-hover) var(--ease-out);
+  transition:
+    color var(--d-hover) var(--ease-out),
+    background-color var(--d-hover) var(--ease-out);
 }
 
 .site-nav-link:hover {
@@ -337,8 +337,9 @@ body {
   background: transparent;
   color: var(--ink-subtle);
   cursor: pointer;
-  transition: color var(--d-hover) var(--ease-out), background-color
-    var(--d-hover) var(--ease-out);
+  transition:
+    color var(--d-hover) var(--ease-out),
+    background-color var(--d-hover) var(--ease-out);
 }
 
 .theme-toggle-btn:hover {
@@ -396,8 +397,9 @@ body {
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: border-color var(--d-hover) var(--ease-out), color var(--d-hover)
-    var(--ease-out);
+  transition:
+    border-color var(--d-hover) var(--ease-out),
+    color var(--d-hover) var(--ease-out);
 }
 
 .chapter-nav-btn:hover {
@@ -1046,7 +1048,9 @@ body {
   z-index: 28;
   border: 3px solid var(--accent);
   background: rgba(249, 115, 22, 0.06);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65), 0 0 24px rgba(249, 115, 22, 0.25);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.65),
+    0 0 24px rgba(249, 115, 22, 0.25);
   pointer-events: none;
   transform-origin: top left;
   opacity: 0;
@@ -1397,8 +1401,9 @@ body {
   text-decoration: none;
   border-bottom: 1px solid var(--rule-strong);
   padding-bottom: 2px;
-  transition: color var(--d-hover) var(--ease-out), border-color var(--d-hover)
-    var(--ease-out);
+  transition:
+    color var(--d-hover) var(--ease-out),
+    border-color var(--d-hover) var(--ease-out);
 }
 
 .finale-links a:hover {
@@ -1651,7 +1656,8 @@ body {
  * ========================================================================== */
 .docs-main {
   min-height: 100svh;
-  background: radial-gradient(
+  background:
+    radial-gradient(
       ellipse 58% 44% at 76% 8%,
       var(--desk-glow) 0%,
       transparent 70%
@@ -1660,7 +1666,8 @@ body {
       ellipse 42% 34% at 12% 26%,
       rgba(249, 115, 22, 0.045) 0%,
       transparent 68%
-    ), var(--bg);
+    ),
+    var(--bg);
   color: var(--fg);
   padding: calc(var(--site-header-h) + clamp(1.2rem, 3vw, 2.2rem))
     var(--gutter-x) 4.5rem;
@@ -1767,8 +1774,9 @@ body {
   line-height: 1.35;
   color: var(--ink-subtle);
   text-decoration: none;
-  transition: color var(--d-hover) var(--ease-out), border-color var(--d-hover)
-    var(--ease-out);
+  transition:
+    color var(--d-hover) var(--ease-out),
+    border-color var(--d-hover) var(--ease-out);
 }
 
 .docs-toc-list a:hover {
@@ -1963,8 +1971,9 @@ body {
   letter-spacing: 0.07em;
   text-transform: uppercase;
   cursor: pointer;
-  transition: border-color var(--d-hover) var(--ease-out), color var(--d-hover)
-    var(--ease-out);
+  transition:
+    border-color var(--d-hover) var(--ease-out),
+    color var(--d-hover) var(--ease-out);
 }
 
 .docs-copy-btn:hover {
@@ -2457,8 +2466,9 @@ kbd {
   text-transform: uppercase;
   text-decoration: none;
   cursor: pointer;
-  transition: border-color var(--d-hover) var(--ease-out), color var(--d-hover)
-    var(--ease-out);
+  transition:
+    border-color var(--d-hover) var(--ease-out),
+    color var(--d-hover) var(--ease-out);
 }
 
 .hero-jump-chip:hover,
