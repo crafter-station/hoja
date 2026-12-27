@@ -1229,8 +1229,9 @@ export function HojaExperience() {
                     </div>
                     {"{"}
                     <br />
-                    &nbsp;&nbsp;<span className="syn-s">&quot;ok&quot;</span>:{" "}
-                    <span className="syn-o">true</span>,{" "}
+                    &nbsp;&nbsp;<span className="syn-s">
+                      &quot;ok&quot;
+                    </span>: <span className="syn-o">true</span>,{" "}
                     <span className="syn-s">&quot;layer&quot;</span>:{" "}
                     <span className="syn-s">&quot;fx&quot;</span>,
                     <br />
