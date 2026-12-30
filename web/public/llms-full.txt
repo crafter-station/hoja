@@ -452,6 +452,7 @@ hoja skills get core --full
 
 ## Pages & Markdown Mirrors
 
+- [Hoja for macOS](https://hoja.crafter.run/mac): Join the waitlist for Hoja.app on macOS: 120 FPS Metal + Slug GPU Bezier curves, Contact Sheet chapter navigation, live hover loupes, and instant OKLab dark mode.
 - [Documentation](https://hoja.crafter.run/docs.md): Your first five-minute study session with hoja, install steps, agent prompts, and links to every workflow guide.
 - [Compare](https://hoja.crafter.run/compare.md): Honest comparison of hoja against tdf, fancy-cat, zathura, macOS Preview/Skim, and pdftotext for coding agents.
 - [OKLab Ink Transfer](https://hoja.crafter.run/engineering/oklab.md): How hoja renders dark-mode PDFs in a terminal without inverting plot hues or corrupting raster photographs.

@@ -71,6 +71,9 @@ export function SiteFooter({
               <Link href="/">Interactive demo</Link>
             </li>
             <li>
+              <Link href="/mac">Hoja for macOS (Waitlist)</Link>
+            </li>
+            <li>
               <Link href="/compare">Compare</Link>
             </li>
             <li>
