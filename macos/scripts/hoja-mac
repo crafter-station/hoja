@@ -19,6 +19,7 @@ COLS=""
 REBUILD=0
 BENCH_MODE=0
 LIBRARY_MODE=0
+THEME_FLAG=""
 EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -38,6 +39,8 @@ Options:
   --chapter <N>     Open directly on 0-based chapter N Contact Sheet
   --search <query>  Open Spotlight search pre-filled with query
   --dark            Start in Silver Point OKLab dark mode
+  --eink            Start in E Ink Carta 1300 monochrome mode (ambient ALS)
+  --kaleido         Start in E Ink Kaleido Color mode (ambient ALS)
   --sidebar         Start with the workspace sidebar open
   --no-sidebar      Start with the workspace sidebar collapsed
   --index           Start with the Book Index sidebar tab open
@@ -71,7 +74,12 @@ EOF
       EXTRA_ARGS+=("$1")
       shift
       ;;
-    --dark|--perf|--sidebar|--no-sidebar|--index)
+    --dark|--eink|--kaleido)
+      THEME_FLAG="$1"
+      EXTRA_ARGS+=("$1")
+      shift
+      ;;
+    --perf|--sidebar|--no-sidebar|--index)
       EXTRA_ARGS+=("$1")
       shift
       ;;
@@ -135,6 +143,9 @@ if [[ "$LOWER_PDF" == *.epub ]]; then
     if (( ${#EXTRA_ARGS[@]} > 0 )) && ! pgrep -x HojaApp >/dev/null 2>&1; then
       open -a "$APP_BUNDLE" --args --epub "$ABS_PDF" "${EXTRA_ARGS[@]}"
     else
+      if [[ -n "$THEME_FLAG" ]] && pgrep -x HojaApp >/dev/null 2>&1; then
+        echo "note: Hoja.app is already running; opened document in existing window (press E / T / ⇧E for $THEME_FLAG)." >&2
+      fi
       open -a "$APP_BUNDLE" "$ABS_PDF"
     fi
     exit 0
@@ -183,6 +194,9 @@ elif [[ "$LIBRARY_MODE" -eq 1 ]]; then
   fi
 elif (( ${#EXTRA_ARGS[@]} > 0 )) || [[ -n "$ORIG_EPUB" ]]; then
   if pgrep -x HojaApp >/dev/null 2>&1; then
+    if [[ -n "$THEME_FLAG" ]]; then
+      echo "note: Hoja.app is already running; opened document in existing window (press E / T / ⇧E for $THEME_FLAG)." >&2
+    fi
     open -a "$APP_BUNDLE" "$OPEN_TARGET"
   else
     open -a "$APP_BUNDLE" --args --board "$BOARD_PATH" --pdf "$ABS_PDF" "${EPUB_ARGS[@]}" "${EXTRA_ARGS[@]}"

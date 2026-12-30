@@ -8,7 +8,7 @@ allowed-tools: Bash(hoja-mac:*) Bash(hoja:*)
 
 Two complementary surfaces, one local-first reading desk:
 
-1. **`Hoja.app` (native macOS Metal desktop app, default for visual human PDF reading):** 120 FPS ProMotion Slug Bezier curves, Contact Sheet chapter navigation, live GPU hover loupes, `⌘K` sub-ms Spotlight preview, and `0 ms` Silver Point OKLab dark mode.
+1. **`Hoja.app` (native macOS Metal desktop app, default for visual human PDF reading):** 120 FPS ProMotion Slug Bezier curves, Contact Sheet chapter navigation, live GPU hover loupes, `⌘K` sub-ms Spotlight preview, `0 ms` Silver Point OKLab dark mode, and closed-loop **E Ink Carta 1300** (monochrome) / **E Ink Kaleido Color** virtual reflectance driven by the Apple Silicon ambient light sensor.
 2. **`hoja` CLI (MIT Rust binary):** headless text/PNG extraction for agents, layered bidirectional annotations (`hoja annot`), non-PDF formats (web articles, EPUB, Typst, LaTeX, Markdown, Mermaid/Graphviz diagrams), and terminal reading inside Ghostty/Rex.
 
 ## Surface Decision Rule (Important)
@@ -24,6 +24,8 @@ Two complementary surfaces, one local-first reading desk:
   - Frame a chapter Contact Sheet: `--chapter 3`
   - Open pre-filled Spotlight search: `--search "working memory"`
   - Start in OKLab dark mode: `--dark`
+  - Start in E Ink Carta 1300 monochrome mode (closed-loop ALS): `--eink`
+  - Start in E Ink Kaleido Color mode (closed-loop ALS): `--kaleido`
   - Also supports Finder **Open With -> Hoja**, Dock drag-and-drop, and `⌘O` inside the app.
 
 - **Agent needs to read text/equations headlessly, write annotations, render non-PDFs, or user explicitly asks for Rex / terminal pane:**

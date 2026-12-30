@@ -23,6 +23,10 @@ Always pass an absolute path to `hoja-mac` (supports `.pdf`, `.epub`, and `.hoja
 # Start in Silver Point OKLab dark mode
 ~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --dark
 
+# Start in E Ink Carta 1300 monochrome or E Ink Kaleido Color mode (ambient ALS)
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --eink
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --kaleido
+
 # Force re-indexing if a PDF or EPUB changed in place (normally handled automatically)
 ~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --rebuild
 
@@ -66,9 +70,11 @@ Always pass an absolute path to `hoja-mac` (supports `.pdf`, `.epub`, and `.hoja
 | `←` `→` / `↑` `↓` / `Space` | Smooth page turns and reading scroll |
 | `[` `]` / `⌥←` `⌥→` | Previous / next chapter |
 | `⌫` / `⌘[` / `⌘]` | Jump-history back / forward |
-| `T` | Instant `0 ms` **Warm Paper <-> Silver Point OKLab Dark** |
+| `T` | Cycle reading theme (**Warm Paper -> Silver Point Dark -> E Ink Carta 1300 -> E Ink Kaleido Color**) |
+| `E` | Instant toggle **E Ink (Carta 1300 / Kaleido)** <-> **Warm Paper / Dark** |
+| `⇧E` / top sliders icon | Open **Paper & E Ink Lab** popover (live ALS lux/CCT/WR telemetry, Frontlight, Carta Contrast, Page-Space Grain, 16-Level Photo Dither, Kaleido Chroma, Glossy/Nano-Texture glass, opt-in reversible Mac Backlight Sync) |
 | `⌘O` | Open another PDF |
-| `D` | Toggle Metal performance HUD |
+| `D` | Toggle Metal & ALS optical telemetry HUD |
 
 ## Cache & Paths
 
