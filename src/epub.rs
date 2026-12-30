@@ -34,7 +34,7 @@ impl Default for EpubLimits {
             max_file: 64 * 1024 * 1024,
             max_total_uncompressed: 64 * 1024 * 1024,
             max_entry_uncompressed: 16 * 1024 * 1024,
-            max_entries: 500,
+            max_entries: 2048,
             max_chapters: 300,
         }
     }

@@ -9,7 +9,7 @@ homepage = "https://hoja.crafter.run"
 readme = "README.md"
 keywords = ["pdf", "epub", "terminal", "kitty", "arxiv"]
 categories = ["command-line-utilities", "multimedia"]
-exclude = ["web/", "assets/", "docs/", "fixtures/", "npm/", ".github/"]
+exclude = ["web/", "assets/", "docs/", "fixtures/", "npm/", ".github/", "board-engine/", "macos/"]
 
 [dependencies]
 anyhow = "1"
