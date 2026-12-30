@@ -515,7 +515,8 @@ mod tests {
         let (frontmatter, _) = split_frontmatter(STUB_SKILL);
         let parsed = parse_frontmatter(frontmatter.expect("stub frontmatter"));
         assert_eq!(parsed.name.as_deref(), Some("hoja"));
-        assert!(parsed.hidden, "discovery stub must stay hidden");
+        assert!(parsed.description.is_some(), "missing description in stub");
+        assert!(!parsed.hidden, "dual-surface hoja skill should be discoverable");
     }
 
     #[test]

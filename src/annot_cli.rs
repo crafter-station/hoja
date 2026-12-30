@@ -294,6 +294,19 @@ pub enum AnnotAction {
         #[arg(long, help = "Emit JSON metadata summary")]
         json: bool,
     },
+    #[command(about = "List recent annotations across all PDFs (resolving Hoja.app workspaces)")]
+    Recent {
+        #[arg(long, value_name = "N", help = "Only marks updated within the last N days")]
+        days: Option<u64>,
+        #[arg(long, value_name = "N", default_value_t = 50, help = "Maximum marks to return (0 = unlimited)")]
+        limit: usize,
+        #[arg(long, value_name = "AUTHOR", help = "human, agent, or an agent name")]
+        by: Option<String>,
+        #[arg(long, help = "Machine readable output")]
+        json: bool,
+        #[arg(long, help = "Markdown review list")]
+        md: bool,
+    },
 }
 
 pub fn run(action: AnnotAction) -> Result<()> {
@@ -406,6 +419,19 @@ pub fn run(action: AnnotAction) -> Result<()> {
             include_agent,
             force,
             json,
+        }),
+        AnnotAction::Recent {
+            days,
+            limit,
+            by,
+            json,
+            md,
+        } => run_recent(RecentOptions {
+            days,
+            limit,
+            by,
+            json,
+            md,
         }),
     }
 }
@@ -891,6 +917,372 @@ fn run_ls(opts: LsOptions) -> Result<()> {
     }
     if total == 0 {
         eprintln!("no annotations matched");
+    }
+    Ok(())
+}
+
+struct RecentOptions {
+    days: Option<u64>,
+    limit: usize,
+    by: Option<String>,
+    json: bool,
+    md: bool,
+}
+
+#[derive(Debug, Clone)]
+struct WorkspaceDocMeta {
+    title: String,
+    pdf_path: Option<String>,
+    workspaces: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct RecentDocMeta {
+    doc_hash: String,
+    title: String,
+    pdf_path: Option<String>,
+    workspaces: Vec<String>,
+}
+
+struct RecentEntry {
+    doc: std::sync::Arc<RecentDocMeta>,
+    layer: String,
+    annotation: Annotation,
+}
+
+fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(meta.len().min(64 * 1024) as usize);
+    file.take(max_bytes + 1).read_to_end(&mut raw).ok()?;
+    if raw.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(raw).ok()
+}
+
+fn canonical_color_name(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "amber" => Some("amber"),
+        "mint" => Some("mint"),
+        "sky" => Some("sky"),
+        "rose" => Some("rose"),
+        _ => None,
+    }
+}
+
+fn recent_order(a: &RecentEntry, b: &RecentEntry) -> std::cmp::Ordering {
+    let ats = a.annotation.updated_ms.max(a.annotation.created_ms);
+    let bts = b.annotation.updated_ms.max(b.annotation.created_ms);
+    bts.cmp(&ats)
+        .then_with(|| a.doc.doc_hash.cmp(&b.doc.doc_hash))
+        .then_with(|| b.annotation.id.cmp(&a.annotation.id))
+}
+
+struct WorstFirst(RecentEntry);
+
+impl PartialEq for WorstFirst {
+    fn eq(&self, other: &Self) -> bool {
+        recent_order(&self.0, &other.0) == std::cmp::Ordering::Equal
+    }
+}
+impl Eq for WorstFirst {}
+impl PartialOrd for WorstFirst {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for WorstFirst {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Max-heap on "worse" entries so `.peek()` is the entry to evict when keeping top-N.
+        recent_order(&self.0, &other.0)
+    }
+}
+
+fn load_workspace_meta_by_hash(annot_dir: &Path) -> std::collections::HashMap<String, WorkspaceDocMeta> {
+    use std::collections::HashMap;
+    let mut map: HashMap<String, WorkspaceDocMeta> = HashMap::new();
+    let Some(parent) = annot_dir.parent() else {
+        return map;
+    };
+    let ws_path = parent.join("workspaces.json");
+    let Some(raw) = read_regular_file_bounded(&ws_path, 8 * 1024 * 1024) else {
+        return map;
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return map;
+    };
+
+    let mut doc_workspaces: HashMap<String, Vec<String>> = HashMap::new();
+    if let Some(ws_arr) = root.get("workspaces").and_then(|v| v.as_array()) {
+        for ws in ws_arr {
+            let ws_name = ws
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if ws_name.is_empty() {
+                continue;
+            }
+            if let Some(ids) = ws.get("documentIDs").and_then(|v| v.as_array()) {
+                for id_val in ids {
+                    if let Some(doc_id) = id_val.as_str() {
+                        doc_workspaces
+                            .entry(doc_id.to_string())
+                            .or_default()
+                            .push(ws_name.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(docs_obj) = root.get("documents").and_then(|v| v.as_object()) {
+        for (doc_id, doc_val) in docs_obj {
+            let title = doc_val
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let pdf_path = doc_val
+                .get("pdfPath")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let workspaces = doc_workspaces.get(doc_id).cloned().unwrap_or_default();
+            if let Some(ref p) = pdf_path {
+                let entry = WorkspaceDocMeta {
+                    title: title.clone(),
+                    pdf_path: Some(p.clone()),
+                    workspaces: workspaces.clone(),
+                };
+                map.insert(annotations::doc_hash(p), entry.clone());
+                if let Ok(canon) = fs::canonicalize(p) {
+                    let canon_str = canon.to_string_lossy().to_string();
+                    map.insert(annotations::doc_hash(&canon_str), entry);
+                }
+            }
+        }
+    }
+    map
+}
+
+fn parse_annotation_filename(name: &str) -> Option<(String, String)> {
+    let stem = name.strip_suffix(".json")?;
+    if stem.contains(".corrupt-") {
+        return None;
+    }
+    if let Some((hash, layer)) = stem.split_once('.') {
+        if hash.len() == 16
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && !layer.contains('.')
+            && annotations::validate_agent_author(layer).is_ok()
+        {
+            return Some((hash.to_ascii_lowercase(), layer.to_string()));
+        }
+        return None;
+    }
+    if stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some((stem.to_ascii_lowercase(), HUMAN_LAYER.to_string()));
+    }
+    None
+}
+
+fn collect_recent_entries(
+    annot_dir: &Path,
+    filter: &ByFilter,
+    days: Option<u64>,
+    limit: usize,
+    now_ms: u64,
+) -> Vec<RecentEntry> {
+    use std::collections::BinaryHeap;
+    use std::sync::Arc;
+
+    let ws_meta = load_workspace_meta_by_hash(annot_dir);
+    let cutoff_ms = days.map(|d| now_ms.saturating_sub(d.saturating_mul(86_400_000)));
+    let Ok(dir_meta) = fs::symlink_metadata(annot_dir) else {
+        return Vec::new();
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Vec::new();
+    }
+    let Ok(dir_iter) = fs::read_dir(annot_dir) else {
+        return Vec::new();
+    };
+
+    let mut unbounded: Vec<RecentEntry> = Vec::new();
+    let mut bounded: BinaryHeap<WorstFirst> = if limit > 0 {
+        BinaryHeap::with_capacity(limit.min(4096) + 1)
+    } else {
+        BinaryHeap::new()
+    };
+
+    for entry in dir_iter.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some((hash, layer)) = parse_annotation_filename(fname) else {
+            continue;
+        };
+        if !filter.accepts(&layer) {
+            continue;
+        }
+        let Some(raw) = read_regular_file_bounded(&path, annotations::MAX_STORE_BYTES) else {
+            continue;
+        };
+        let Ok(store) = serde_json::from_str::<annotations::AnnotationStore>(&raw) else {
+            continue;
+        };
+        // Reject unsupported schema versions (e.g. future v3+) instead of misparsing fields.
+        if store.version != annotations::STORE_VERSION {
+            continue;
+        }
+        let wm = ws_meta.get(&hash);
+        let title = wm
+            .map(|m| m.title.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| {
+                if store.title.is_empty() {
+                    hash.clone()
+                } else {
+                    store.title.clone()
+                }
+            });
+        let doc_meta = Arc::new(RecentDocMeta {
+            doc_hash: hash,
+            title,
+            pdf_path: wm.and_then(|m| m.pdf_path.clone()),
+            workspaces: wm.map(|m| m.workspaces.clone()).unwrap_or_default(),
+        });
+
+        for mut item in store.items {
+            // Strict record validation: non-negative displayable page + canonical color enum.
+            if item.page < 0 || item.page >= i32::MAX {
+                continue;
+            }
+            let Some(valid_color) = canonical_color_name(&item.color) else {
+                continue;
+            };
+            item.color = valid_color.to_string();
+            item.author = layer.clone();
+            let ts = item.updated_ms.max(item.created_ms);
+            if let Some(min_ts) = cutoff_ms
+                && ts < min_ts
+            {
+                continue;
+            }
+            let rec = RecentEntry {
+                doc: Arc::clone(&doc_meta),
+                layer: layer.clone(),
+                annotation: item,
+            };
+            if limit > 0 {
+                if bounded.len() < limit {
+                    bounded.push(WorstFirst(rec));
+                } else if let Some(worst) = bounded.peek()
+                    && recent_order(&rec, &worst.0) == std::cmp::Ordering::Less
+                {
+                    bounded.pop();
+                    bounded.push(WorstFirst(rec));
+                }
+            } else {
+                unbounded.push(rec);
+            }
+        }
+    }
+
+    let mut out: Vec<RecentEntry> = if limit > 0 {
+        bounded.into_iter().map(|w| w.0).collect()
+    } else {
+        unbounded
+    };
+    out.sort_by(recent_order);
+    out
+}
+
+fn run_recent(opts: RecentOptions) -> Result<()> {
+    if opts.json && opts.md {
+        return Err(error_exit(true, "--json and --md cannot be combined").into());
+    }
+    let ctx = Ctx::from_env()?;
+    let filter = parse_by_filter(opts.by.as_deref(), opts.json)?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let entries = collect_recent_entries(&ctx.annot_dir, &filter, opts.days, opts.limit, now_ms);
+
+    if opts.json {
+        let items: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|e| {
+                let page_one_based = u64::try_from(e.annotation.page).unwrap_or(0) + 1;
+                serde_json::json!({
+                    "id": e.annotation.id,
+                    "ref": format!("{}:{}", e.layer, e.annotation.id),
+                    "doc_hash": e.doc.doc_hash,
+                    "title": e.doc.title,
+                    "pdf_path": e.doc.pdf_path,
+                    "workspaces": e.doc.workspaces,
+                    "page": page_one_based,
+                    "kind": kind_name(e.annotation.kind),
+                    "style": e.annotation.style.as_str(),
+                    "author": e.layer,
+                    "color": e.annotation.color,
+                    "quote": e.annotation.quote,
+                    "note": e.annotation.note,
+                    "created_ms": e.annotation.created_ms,
+                    "updated_ms": e.annotation.updated_ms,
+                })
+            })
+            .collect();
+        let body = serde_json::json!({
+            "ok": true,
+            "count": items.len(),
+            "days": opts.days,
+            "items": items,
+        });
+        println!("{}", serde_json::to_string_pretty(&body)?);
+        return Ok(());
+    }
+
+    if opts.md {
+        println!("# Recent Annotations\n");
+        for e in &entries {
+            let title = term_text::sanitize(&e.doc.title, TITLE_CHARS);
+            let quote = term_text::sanitize(&e.annotation.quote, QUOTE_PREVIEW_CHARS);
+            let note = term_text::sanitize(&e.annotation.note, NOTE_PREVIEW_CHARS);
+            let page_one_based = u64::try_from(e.annotation.page).unwrap_or(0) + 1;
+            let loc = format!("{title}, p. {page_one_based}");
+            if !quote.is_empty() && !note.is_empty() {
+                println!("- **\"{quote}\"** ({loc}, {}) - {note}", e.annotation.color);
+            } else if !quote.is_empty() {
+                println!("- **\"{quote}\"** ({loc}, {})", e.annotation.color);
+            } else {
+                println!("- {note} ({loc}, {})", e.annotation.color);
+            }
+        }
+        return Ok(());
+    }
+
+    for e in &entries {
+        let title = term_text::sanitize(&e.doc.title, 40);
+        println!("[{title}] {}", human_line(&e.layer, &e.annotation));
+    }
+    if entries.is_empty() {
+        eprintln!("no recent annotations matched");
     }
     Ok(())
 }
@@ -2680,5 +3072,100 @@ mod tests {
         assert_eq!(fs::read(&decoy).expect("decoy read"), b"decoy");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_recent_lists_newest_annotations_and_resolves_workspace_paths() {
+        let root = temp_dir("recent-annots");
+        let annot_dir = root.join("annotations");
+        fs::create_dir_all(&annot_dir).expect("mkdir annot");
+
+        let fake_pdf = "/Users/example/books/speckled-band.pdf";
+        let ws_json = serde_json::json!({
+            "version": 1,
+            "workspaces": [
+                { "id": "ws1", "name": "Ingles", "icon": "books.vertical", "documentIDs": ["pdf:/Users/example/books/speckled-band.pdf"], "isCollapsed": false }
+            ],
+            "documents": {
+                "pdf:/Users/example/books/speckled-band.pdf": {
+                    "id": "pdf:/Users/example/books/speckled-band.pdf",
+                    "title": "The Speckled Band",
+                    "pdfPath": fake_pdf
+                }
+            }
+        });
+        fs::write(
+            root.join("workspaces.json"),
+            serde_json::to_string(&ws_json).unwrap(),
+        )
+        .expect("write ws");
+
+        let mut human_store = annotations::AnnotationStore::new("Speckled Band", 16);
+        human_store.add(
+            2,
+            AnnotKind::Highlight,
+            HighlightColor::Amber,
+            NormRect { x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.23 },
+            "speckled",
+            "moteado",
+            1_700_000_200_000,
+        );
+        annotations::save(&annot_dir, fake_pdf, &mut human_store).expect("save human");
+
+        let (_, _) = annotations::transact_layer(&annot_dir, fake_pdf, "dash", |s| {
+            s.title = "Speckled Band".into();
+            s.page_count = 16;
+            s.add(
+                2,
+                AnnotKind::Highlight,
+                HighlightColor::Sky,
+                NormRect { x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.23 },
+                "ventilator",
+                "rejilla de ventilacion",
+                1_700_000_500_000,
+            );
+            Ok(())
+        })
+        .expect("save dash");
+
+        let all = collect_recent_entries(&annot_dir, &ByFilter::All, Some(1), 10, 1_700_000_600_000);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].annotation.quote, "ventilator");
+        assert_eq!(all[0].layer, "dash");
+        assert_eq!(all[0].doc.title, "The Speckled Band");
+        assert_eq!(all[0].doc.pdf_path.as_deref(), Some(fake_pdf));
+        assert_eq!(all[0].doc.workspaces, vec!["Ingles"]);
+
+        let top1 = collect_recent_entries(&annot_dir, &ByFilter::All, Some(1), 1, 1_700_000_600_000);
+        assert_eq!(top1.len(), 1);
+        assert_eq!(top1[0].annotation.quote, "ventilator");
+
+        // Regression fixtures: future version, invalid page, invalid color, and symlink must all be skipped.
+        fs::write(
+            annot_dir.join("0123456789abcdef.json"),
+            r#"{"version":99,"title":"Future","page_count":1,"items":[{"id":1,"page":0,"kind":"highlight","color":"amber","rect":[0,0,1,1],"quote":"future","created_ms":1700000550000,"updated_ms":1700000550000}]}"#,
+        )
+        .expect("write future");
+        fs::write(
+            annot_dir.join("fedcba9876543210.json"),
+            r#"{"version":2,"title":"Bad","page_count":1,"items":[{"id":1,"page":2147483647,"kind":"highlight","color":"amber","rect":[0,0,1,1],"quote":"overflow","created_ms":1700000550000,"updated_ms":1700000550000},{"id":2,"page":0,"kind":"highlight","color":"\u001b[31mred","rect":[0,0,1,1],"quote":"ansi","created_ms":1700000550000,"updated_ms":1700000550000}]}"#,
+        )
+        .expect("write invalid");
+        #[cfg(unix)]
+        {
+            let linked = root.join("secret.json");
+            fs::write(&linked, r#"{"version":2,"title":"Linked","page_count":1,"items":[{"id":1,"page":0,"kind":"highlight","color":"amber","rect":[0,0,1,1],"quote":"secret","created_ms":1700000550000,"updated_ms":1700000550000}]}"#).expect("write linked");
+            std::os::unix::fs::symlink(&linked, annot_dir.join("aaaaaaaaaaaaaaaa.json")).expect("symlink");
+        }
+
+        let after_bad = collect_recent_entries(&annot_dir, &ByFilter::All, Some(1), 10, 1_700_000_600_000);
+        assert_eq!(after_bad.len(), 2, "invalid version/page/color/symlink must be ignored");
+
+        let human_only = collect_recent_entries(&annot_dir, &ByFilter::Human, Some(1), 10, 1_700_000_600_000);
+        assert_eq!(human_only.len(), 1);
+        assert_eq!(human_only[0].annotation.quote, "speckled");
+        assert_eq!(human_only[0].annotation.note, "moteado");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

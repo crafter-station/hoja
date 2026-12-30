@@ -136,6 +136,16 @@ enum Commands {
         #[command(subcommand)]
         action: DiagramAction,
     },
+    #[command(
+        name = "epub-pdf",
+        about = "Compile a local EPUB book into a cached paginated PDF"
+    )]
+    EpubPdf {
+        #[arg(value_name = "PATH", help = "Path to the local .epub file")]
+        path: PathBuf,
+        #[arg(long, help = "Machine readable JSON output")]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -418,6 +428,18 @@ fn run() -> Result<()> {
             } => skills::run_get(name.as_deref(), full, all, json)?,
         },
         Some(Commands::Diagram { action }) => run_diagram(action)?,
+        Some(Commands::EpubPdf { path, json }) => {
+            let outcome = web_article::epub_to_pdf(&path, None)?;
+            if json {
+                let payload = serde_json::json!({
+                    "pdf_path": outcome.pdf_path.to_string_lossy(),
+                    "title": outcome.title,
+                });
+                println!("{}", serde_json::to_string(&payload)?);
+            } else {
+                println!("{}", outcome.pdf_path.display());
+            }
+        }
         None => run_documents(cli)?,
     }
 

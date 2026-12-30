@@ -1,51 +1,38 @@
 ---
 name: hoja
-description: Terminal PDF, paper, web article, EPUB, and Typst/LaTeX reader CLI for AI agents and humans inside Ghostty and Rex. Use when opening PDFs, arXiv papers, slide decks, web articles, EPUB books, Markdown, LaTeX, or Typst notes, extracting text or 2x page PNGs, reading human highlights and notes, annotating PDFs live with colored highlights/underlines/notes, exporting an Obsidian literature note, or searching a multi-document reading stack in Rex.
-allowed-tools: Bash(hoja:*)
-hidden: true
+description: Open, read, search, and annotate PDFs, manuals, textbooks, arXiv papers, web articles, EPUBs, Markdown math, LaTeX, and Typst with Hoja. On macOS, opens PDFs in the native 120 FPS Metal Hoja.app (Contact Sheet, GPU hover loupes, Spotlight, OKLab dark) via `hoja-mac` by default, and uses the `hoja` terminal CLI for headless agent text/PNG extraction, annotations, non-PDF formats, or explicit Ghostty/Rex terminal splits.
+allowed-tools: Bash(hoja-mac:*) Bash(hoja:*)
 ---
 
 # hoja
 
-Terminal reader for PDFs, papers, web articles, EPUB books, and Typst or LaTeX source in Ghostty and Rex, built so a human and an agent can read the same document side by side.
+Two complementary surfaces, one local-first reading desk:
 
-## Start here
+1. **`Hoja.app` (native macOS Metal desktop app, default for visual human PDF reading):** 120 FPS ProMotion Slug Bezier curves, Contact Sheet chapter navigation, live GPU hover loupes, `⌘K` sub-ms Spotlight preview, and `0 ms` Silver Point OKLab dark mode.
+2. **`hoja` CLI (MIT Rust binary):** headless text/PNG extraction for agents, layered bidirectional annotations (`hoja annot`), non-PDF formats (web articles, EPUB, Typst, LaTeX, Markdown, Mermaid/Graphviz diagrams), and terminal reading inside Ghostty/Rex.
 
-This file is a discovery stub, not the usage guide. The workflow content ships inside the binary, so it always matches the installed version:
+## Surface Decision Rule (Important)
 
-```sh
-hoja skills get core         # start here: workflows, CLI-first reading, troubleshooting
-hoja skills get core --full  # include full command reference and JSON schemas
-```
+- **Human wants to open, browse, or read a PDF or EPUB visually on macOS (DEFAULT):**
+  Use **`~/.local/bin/hoja-mac`** (NOT Rex / terminal split!).
+  ```zsh
+  ~/.local/bin/hoja-mac "/abs/path/to/document.pdf"
+  ```
+  Works for any PDF or EPUB: automatically builds/reuses the cached `.hoja-board` in `~/Library/Caches/hoja/boards/` in ~0.1-1.5s and launches `~/Applications/Hoja.app` cleanly. Running `hoja-mac` with no file argument opens the visual **Library Home** (covers, tags, workspaces, fuzzy search).
+  - Open Library Home directly: `--library`
+  - Jump directly to a page: `--page 42`
+  - Frame a chapter Contact Sheet: `--chapter 3`
+  - Open pre-filled Spotlight search: `--search "working memory"`
+  - Start in OKLab dark mode: `--dark`
+  - Also supports Finder **Open With -> Hoja**, Dock drag-and-drop, and `⌘O` inside the app.
 
-## Specialized playbooks
+- **Agent needs to read text/equations headlessly, write annotations, render non-PDFs, or user explicitly asks for Rex / terminal pane:**
+  Use the **`hoja`** CLI. See `references/terminal-cli.md` or run:
+  ```zsh
+  hoja skills get core
+  ```
 
-```sh
-hoja skills get annotate     # bidirectional highlights, underlines, notes, batch study guides
-hoja skills get rex          # driving a live hoja reading desk beside your agent in Rex
-```
+## References
 
-Run `hoja skills list` to see everything the installed version serves.
-
-## Install
-
-```sh
-curl -fsSL https://hoja.crafter.run/install.sh | sh
-brew install crafter-station/tap/hoja
-cargo install hoja
-bun add -g @crafter/hoja
-```
-
-Then `hoja setup` once for libpdfium (Homebrew bundles it) and `hoja doctor` to check graphics, theme, tectonic, typst, and tmux passthrough.
-
-## Why hoja
-
-- Pixel exact LaTeX: pages render as PNG through pdfium, equations are never rebuilt from extracted text
-- Theme aware OKLab recolor so a paper matches the terminal while plots keep their hue
-- One front door per source: PDFs, arXiv, web articles, EPUB books, Typst, LaTeX, and Markdown all land in the same reader
-- Link hints on `;` jump to internal anchors and open arXiv papers, PDFs, or web articles inside your stack, fetching in the background when you want to keep reading
-- Cross-stack search: `F` inside the reader, `hoja ctl search` for agents
-- Headless `--text` and `--png` for agents, plus `hoja ctl` to drive a live multi-document reader without stealing focus
-- Layered annotations: the human layer and every agent layer are separate JSON files, so agent marks never touch human marks, and `hoja annot export --obsidian` turns them into a literature note
-- One stack per repo, so a second paper does not need a second split
-- Single MIT licensed Rust binary that embeds these skills, no runtime files required
+- `references/mac-app.md`: full `Hoja.app` + `hoja-mac` options, Library Home, Contact Sheet shortcuts, Finder integration, cache paths, and troubleshooting.
+- `references/terminal-cli.md`: `hoja` CLI headless extraction, bidirectional annotations, web/EPUB/Typst/diagram inputs, and Rex split workflows.

@@ -1,0 +1,98 @@
+# Hoja.app (macOS Native Metal Spatial Desk)
+
+`Hoja.app` lives at `~/Applications/Hoja.app` with its CLI launcher at `~/.local/bin/hoja-mac`.
+
+## Opening PDFs & EPUBs from an Agent or Shell
+
+Always pass an absolute path to `hoja-mac` (supports `.pdf`, `.epub`, and `.hoja-board`):
+
+```zsh
+# Open any PDF or EPUB (EPUB compiles on the fly via bundled Typst helper -> cached .hoja-board)
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf"
+~/.local/bin/hoja-mac "/abs/path/to/book.epub"
+
+# Open directly on a specific 1-based page in reading mode
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --page 12
+
+# Open on a specific 0-based chapter Contact Sheet
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --chapter 4
+
+# Open with Spotlight search pre-filled
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --search "DS 014"
+
+# Start in Silver Point OKLab dark mode
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --dark
+
+# Force re-indexing if a PDF or EPUB changed in place (normally handled automatically)
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --rebuild
+
+# Open the visual Library Home (all documents, tags, workspaces, fuzzy search)
+~/.local/bin/hoja-mac
+~/.local/bin/hoja-mac --library
+```
+
+## Finder & GUI Ways for Humans
+
+- Click **Hoja** in `~/Applications/Hoja.app` (or Spotlight) to land directly in the visual **Library Home** with all your covers, tags, workspaces, and fuzzy search.
+- Press **`⌘⇧L`** or **`⌘↑`** (or click the **Library** icon next to the sidebar toggle) from any open book to jump back to Library Home; press **`⌘⇧L`** or click **Resume** to return straight to your exact reading camera.
+- Press **`⌘O`** inside `Hoja.app` to pick any PDF or EPUB (imports into Library Home when browsing, or opens directly when reading).
+- Right-click any `.pdf` or `.epub` in Finder -> **Open With -> Hoja**, or drag onto `Hoja.app` / the Library grid / any Workspace or Tag row.
+
+## Keyboard & Navigation Cheatsheet
+
+| Control | Action |
+|---|---|
+| `⌘⇧L` / `⌘↑` / top Library icon | Toggle **Visual Library Home** (all documents contact sheet, tags, fuzzy search, grid/list) |
+| `⌘I` / `Space` (in Library) | Open **Tags & Document Info** floating paper inspector (batch-tag multi-select with `⌘`/`⇧`-click) |
+| `⌘F` / `/` / type (in Library) | Instant **Fuzzy Search** across titles, `#tags`, workspaces, and filenames |
+| `⌘B` / `⌃⌘S` | Toggle floating **Hoja índice** sidebar (`Library` / `Index` / `Notes` tabs) |
+| `⌘⇧I` | Jump straight to the **Book Index** tab (hierarchical PDF outline + personal bookmarks) |
+| `⌘⇧A` | Jump straight to the **Notes & Highlights** tab in the sidebar |
+| `⌘D` | Toggle a local **Personal Bookmark** on the current page (non-destructive, never mutates the PDF) |
+| `⌘⇧N` | Create a new **Workspace** inline |
+| `⌘⇧F` | Filter active sidebar tab (**Library**, **Index**, or **Notes**) |
+| `⌥⌘↑` / `⌥⌘↓` | Switch to previous / next PDF in active workspace |
+| Double-click word / drag text | Select text (`⌘C` copy, floating **Highlight / Define / Underline / Note** pill + instant offline **EN → ES** translation strip for 1-3 words; `D` / `⌘⌃D` full dictionary card, `1`-`4` colors, `U` underline, `N` note) |
+| 3-finger tap / Force Click / right-click word | Open full local-first **Oxford EN → ES / English / Sinónimos** dictionary card with offline pronunciation & **Guardar en notas** |
+| `⇧H` / `⌘⇧H` / top pen icon | Toggle **Quick Highlight mode** (1-gesture double-click or drag highlights instantly) |
+| Click highlight | Open inline **Note / Color / Style / Delete** inspector (or **Keep** for agent layers) |
+| `Tab` / bottom `↗↙` | Toggle **Reading <-> Chapter Contact Sheet** |
+| `0` / `⇧Tab` / `⌘0` | Toggle **Whole Book Spatial Map** |
+| Hover bottom ticks | **Live GPU Loupe** preview card + mint ring on canvas (mint ticks = figures, orange ticks = search hits) |
+| Click / drag ticks | Fly straight to that page at 120 FPS |
+| Top breadcrumb pill / `C` / `⌘\` | **Visual Chapter Switcher** with live Metal thumbnails + filter |
+| `⌘K` / `⌘F` / `/` | **Sub-ms Spotlight** search with live right-hand GPU preview (`p 42` jumps to page 42) |
+| `1` / `2` | Single-page reading / 2-page spread |
+| `←` `→` / `↑` `↓` / `Space` | Smooth page turns and reading scroll |
+| `[` `]` / `⌥←` `⌥→` | Previous / next chapter |
+| `⌫` / `⌘[` / `⌘]` | Jump-history back / forward |
+| `T` | Instant `0 ms` **Warm Paper <-> Silver Point OKLab Dark** |
+| `⌘O` | Open another PDF |
+| `D` | Toggle Metal performance HUD |
+
+## Cache & Paths
+
+- App bundle: `~/Applications/Hoja.app` (with `Contents/Resources/AppIcon.icns`)
+- Helper engine: `~/Applications/Hoja.app/Contents/Helpers/hoja-board`
+- EPUB helper: `~/Applications/Hoja.app/Contents/Helpers/hoja` (`hoja epub-pdf <path> --json`)
+- Board cache: `~/Library/Caches/hoja/boards/<slug>-<sha16>.hoja-board`
+- EPUB compiled PDF cache: `~/Library/Caches/hoja/epub/<key>.pdf`
+- Cover cache (`0600` Light/Dark): `~/Library/Caches/hoja/covers/`
+- Workspaces & recents: `~/Library/Application Support/Hoja/workspaces.json`
+- Annotations v2 sidecars (shared with `hoja annot`): `~/Library/Application Support/Hoja/annotations/<doc_hash>.json` (+ `<doc_hash>.<agent>.json`)
+
+## Reading & Writing Annotations via CLI (for Agents)
+
+```zsh
+# List recent highlights/words across ALL PDFs (resolves titles, paths & workspaces)
+~/.local/bin/hoja annot recent --days 7 --by human --json
+
+# List annotations for one specific PDF
+~/.local/bin/hoja annot ls "/abs/path/to/book.pdf" --by human --json
+
+# Add an agent definition/translation layer (renders live in Hoja.app as dotted underline)
+~/.local/bin/hoja annot add "/abs/path/to/book.pdf" --by dash --style underline --color sky -p 3 --match "speckled" --note "moteado, con manchas"
+
+# Export to Obsidian Markdown
+~/.local/bin/hoja annot export "/abs/path/to/book.pdf" --obsidian -o "/abs/path/to/notes.md"
+```
