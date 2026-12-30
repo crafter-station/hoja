@@ -32,7 +32,7 @@ hoja skills get rex
 
 ## Docs
 
-- [Documentation](https://hoja.crafter.run/docs.md): Your first five-minute study session with hoja, install steps, agent prompts, and links to every workflow guide.
+- [Hoja for macOS](https://hoja.crafter.run/mac): Join the waitlist for Hoja.app on macOS: 120 FPS Metal + Slug GPU Bezier curves, Contact Sheet chapter navigation, live hover loupes, and instant OKLab dark mode.
 - [Formats & Inputs](https://hoja.crafter.run/docs/formats.md): Open local PDFs, remote PDFs, encrypted PDFs, arXiv IDs, web articles via defuddle + Typst, EPUB books, and .typ/.tex/.md files.
 - [Citations & Stack](https://hoja.crafter.run/docs/citations.md): Follow citations with ; link hints, background fetch arXiv mentions, manage a 20-paper stack, and search cross-stack with F.
 - [Coding Agents](https://hoja.crafter.run/docs/agents.md): Connect Claude Code, Codex, or fx via npx skills add crafter-station/hoja, hoja ctl peek/open/search, layered annotations, and 2x equation handoff.
@@ -63,6 +63,7 @@ hoja skills get rex
 
 ## Comparisons & Engineering
 
+- [Hoja for macOS](https://hoja.crafter.run/mac): Join the waitlist for Hoja.app on macOS: 120 FPS Metal + Slug GPU Bezier curves, Contact Sheet chapter navigation, live hover loupes, and instant OKLab dark mode.
 - [Compare](https://hoja.crafter.run/compare.md): Honest comparison of hoja against tdf, fancy-cat, zathura, macOS Preview/Skim, and pdftotext for coding agents.
 - [OKLab Ink Transfer](https://hoja.crafter.run/engineering/oklab.md): How hoja renders dark-mode PDFs in a terminal without inverting plot hues or corrupting raster photographs.
 - [About & FAQ](https://hoja.crafter.run/about.md): Architecture overview, scope boundaries, terminal support, and frequently asked questions about hoja.

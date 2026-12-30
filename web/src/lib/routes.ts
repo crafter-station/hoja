@@ -19,6 +19,14 @@ export const CORE_ROUTES: readonly RouteEntry[] = [
     priority: 1.0,
   },
   {
+    path: "/mac",
+    label: "Hoja for macOS",
+    description:
+      "Join the waitlist for Hoja.app on macOS: 120 FPS Metal + Slug GPU Bezier curves, Contact Sheet chapter navigation, live hover loupes, and instant OKLab dark mode.",
+    changeFrequency: "weekly",
+    priority: 0.95,
+  },
+  {
     path: "/docs",
     label: "Documentation",
     description:
