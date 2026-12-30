@@ -1,0 +1,192 @@
+#!/usr/bin/env zsh
+set -euo pipefail
+
+APP_BUNDLE="${HOJA_APP_PATH:-$HOME/Applications/Hoja.app}"
+if [[ ! -d "$APP_BUNDLE" ]]; then
+  APP_BUNDLE="${0:A:h}/../dist/Hoja.app"
+fi
+if [[ ! -d "$APP_BUNDLE" ]]; then
+  echo "error: Hoja.app not found in $HOME/Applications/Hoja.app" >&2
+  exit 1
+fi
+
+HELPER="$APP_BUNDLE/Contents/Helpers/hoja-board"
+CACHE_DIR="$HOME/Library/Caches/hoja/boards"
+mkdir -p "$CACHE_DIR"
+
+PDF_PATH=""
+COLS=""
+REBUILD=0
+BENCH_MODE=0
+LIBRARY_MODE=0
+EXTRA_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      cat <<'EOF'
+Usage: hoja-mac [file.pdf | file.epub] [options]
+
+Opens any PDF or EPUB in the native 120 FPS Metal Hoja.app (compiling EPUBs
+to clean paginated PDFs and caching their .hoja-board in
+~/Library/Caches/hoja/boards/). With no file argument, opens the visual Library
+Home showing all your documents, tags, and workspaces.
+
+Options:
+  --library         Open the visual Library Home (even when passing files to import)
+  --page <N>        Open directly on 1-based page N in reading mode
+  --chapter <N>     Open directly on 0-based chapter N Contact Sheet
+  --search <query>  Open Spotlight search pre-filled with query
+  --dark            Start in Silver Point OKLab dark mode
+  --sidebar         Start with the workspace sidebar open
+  --no-sidebar      Start with the workspace sidebar collapsed
+  --index           Start with the Book Index sidebar tab open
+  --sidebar-tab <T> Start on a specific sidebar tab (library, index, notes)
+  --cols <N>        Pages per row in spatial board (default: 12)
+  --rebuild         Force re-indexing the .hoja-board cache
+  --perf            Show Metal telemetry HUD
+  --bench           Run 5-stage 120 FPS benchmark (isolated, read-only library)
+EOF
+      exit 0
+      ;;
+    --cols)
+      COLS="${2:-12}"
+      shift 2
+      ;;
+    --rebuild)
+      REBUILD=1
+      shift
+      ;;
+    --page|--chapter|--search|--out-dir|--sidebar-tab)
+      EXTRA_ARGS+=("$1" "${2:-}")
+      shift 2
+      ;;
+    --bench)
+      BENCH_MODE=1
+      EXTRA_ARGS+=("$1")
+      shift
+      ;;
+    --library)
+      LIBRARY_MODE=1
+      EXTRA_ARGS+=("$1")
+      shift
+      ;;
+    --dark|--perf|--sidebar|--no-sidebar|--index)
+      EXTRA_ARGS+=("$1")
+      shift
+      ;;
+    *)
+      if [[ -z "$PDF_PATH" ]]; then
+        PDF_PATH="$1"
+      else
+        EXTRA_ARGS+=("$1")
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "$PDF_PATH" ]]; then
+  if [[ "$BENCH_MODE" -eq 1 ]]; then
+    "$APP_BUNDLE/Contents/MacOS/HojaApp" "${EXTRA_ARGS[@]}"
+    exit $?
+  elif (( ${#EXTRA_ARGS[@]} > 0 )); then
+    open -a "$APP_BUNDLE" --args "${EXTRA_ARGS[@]}"
+  else
+    open -a "$APP_BUNDLE"
+  fi
+  exit 0
+fi
+
+if [[ ! -f "$PDF_PATH" ]]; then
+  echo "error: file not found: $PDF_PATH" >&2
+  exit 1
+fi
+
+ABS_PDF="${PDF_PATH:A}"
+LOWER_PDF="${ABS_PDF:l}"
+
+if [[ "$LOWER_PDF" == *.hoja-board ]]; then
+  if [[ "$BENCH_MODE" -eq 1 ]]; then
+    open -na "$APP_BUNDLE" --args --board "$ABS_PDF" "${EXTRA_ARGS[@]}"
+  elif (( ${#EXTRA_ARGS[@]} > 0 )); then
+    open -a "$APP_BUNDLE" --args --board "$ABS_PDF" "${EXTRA_ARGS[@]}"
+  else
+    open -a "$APP_BUNDLE" "$ABS_PDF"
+  fi
+  exit 0
+fi
+
+ORIG_EPUB=""
+BOARD_PREFIX=""
+if [[ "$LOWER_PDF" == *.epub ]]; then
+  ORIG_EPUB="$ABS_PDF"
+  BOARD_PREFIX="epub-"
+  if [[ "$BENCH_MODE" -eq 0 && "$LIBRARY_MODE" -eq 1 ]]; then
+    if pgrep -x HojaApp >/dev/null 2>&1; then
+      echo "error: Hoja.app is already running; press ⌘⇧L or drop files into Library Home to import without opening the reader." >&2
+      open -a "$APP_BUNDLE"
+      exit 2
+    fi
+    open -a "$APP_BUNDLE" --args --epub "$ABS_PDF" "${EXTRA_ARGS[@]}"
+    exit 0
+  fi
+  if [[ "$BENCH_MODE" -eq 0 && "$REBUILD" -eq 0 && -z "$COLS" ]]; then
+    if (( ${#EXTRA_ARGS[@]} > 0 )) && ! pgrep -x HojaApp >/dev/null 2>&1; then
+      open -a "$APP_BUNDLE" --args --epub "$ABS_PDF" "${EXTRA_ARGS[@]}"
+    else
+      open -a "$APP_BUNDLE" "$ABS_PDF"
+    fi
+    exit 0
+  fi
+  HOJA_CLI="$APP_BUNDLE/Contents/Helpers/hoja"
+  [[ ! -x "$HOJA_CLI" ]] && HOJA_CLI="${HOME}/.local/bin/hoja"
+  [[ ! -x "$HOJA_CLI" ]] && HOJA_CLI="$(command -v hoja || true)"
+  if [[ -z "$HOJA_CLI" || ! -x "$HOJA_CLI" ]]; then
+    echo "error: hoja CLI helper not found for EPUB conversion" >&2
+    exit 1
+  fi
+  ABS_PDF="$("$HOJA_CLI" epub-pdf "$ABS_PDF")"
+  if [[ ! -f "$ABS_PDF" ]]; then
+    echo "error: EPUB conversion produced no PDF" >&2
+    exit 1
+  fi
+fi
+
+SHA16="$(/usr/bin/shasum -a 256 < "$ABS_PDF" | awk '{print substr($1, 1, 16)}')"
+RAW_BASE="${ABS_PDF:t:r}"
+SLUG="$(printf '%s' "$RAW_BASE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-48)"
+[[ -z "$SLUG" ]] && SLUG="document"
+BOARD_PATH="$CACHE_DIR/${BOARD_PREFIX}${SLUG}-${SHA16}.hoja-board"
+
+if [[ "$REBUILD" -eq 1 || ! -f "$BOARD_PATH" ]]; then
+  BUILD_COLS="${COLS:-12}"
+  "$HELPER" build "$ABS_PDF" -o "$BOARD_PATH" --cols "$BUILD_COLS" >&2
+fi
+
+OPEN_TARGET="${ORIG_EPUB:-$ABS_PDF}"
+EPUB_ARGS=()
+[[ -n "$ORIG_EPUB" ]] && EPUB_ARGS=(--epub "$ORIG_EPUB")
+
+# Route normal CLI opens to the single running Hoja instance so workspaces.json
+# stays owned by one process and the document lands directly in the active workspace.
+if [[ "$BENCH_MODE" -eq 1 ]]; then
+  "$APP_BUNDLE/Contents/MacOS/HojaApp" --board "$BOARD_PATH" --pdf "$ABS_PDF" "${EPUB_ARGS[@]}" "${EXTRA_ARGS[@]}"
+  exit $?
+elif [[ "$LIBRARY_MODE" -eq 1 ]]; then
+  if pgrep -x HojaApp >/dev/null 2>&1; then
+    echo "error: Hoja.app is already running; press ⌘⇧L or drop files into Library Home to import without opening the reader." >&2
+    open -a "$APP_BUNDLE"
+    exit 2
+  else
+    open -a "$APP_BUNDLE" --args --board "$BOARD_PATH" --pdf "$ABS_PDF" "${EPUB_ARGS[@]}" "${EXTRA_ARGS[@]}"
+  fi
+elif (( ${#EXTRA_ARGS[@]} > 0 )) || [[ -n "$ORIG_EPUB" ]]; then
+  if pgrep -x HojaApp >/dev/null 2>&1; then
+    open -a "$APP_BUNDLE" "$OPEN_TARGET"
+  else
+    open -a "$APP_BUNDLE" --args --board "$BOARD_PATH" --pdf "$ABS_PDF" "${EPUB_ARGS[@]}" "${EXTRA_ARGS[@]}"
+  fi
+else
+  open -a "$APP_BUNDLE" "$OPEN_TARGET"
+fi
