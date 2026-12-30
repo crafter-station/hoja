@@ -58,6 +58,14 @@ export function SiteHeader({ chapterSlot }: { chapterSlot?: ReactNode }) {
             </Link>
           )}
           <Link
+            className="site-nav-link site-nav-link-mac"
+            href="/mac"
+            aria-current={pathname === "/mac" ? "page" : undefined}
+          >
+            <span className="site-nav-dot" aria-hidden="true" />
+            macOS
+          </Link>
+          <Link
             className="site-nav-link"
             href="/docs"
             aria-current={isDocs ? "page" : undefined}
