@@ -21,6 +21,14 @@ struct FrameTelemetry {
     var currentPage: Int = 1
     var lodLabel: String = "Slug GPU"
     var darkMode: Bool = false
+    var readingTheme: ReadingTheme = .paperLight
+    var ambientLux: Double = 0
+    var ambientCCT: Double = 0
+    var targetWhiteNits: Double = 0
+    var panelWhiteNits: Double = 0
+    var ambientWhiteRatio: Double = 1.0
+    var trueToneEnabled: Bool = false
+    var einkRegime: String = ""
     var rssMiB: Double = 0
     var loadTimeMs: Double = 0
 }
@@ -77,7 +85,22 @@ final class BoardViewModel: ObservableObject {
     @Published var showChapterPicker = false
     @Published var showSearch = false
     @Published var showZoomMenu = false
+    @Published var showEInkLab = false
+    @Published var einkLabCardSize: CGSize = CGSize(width: 312, height: 470)
     @Published var darkMode = false
+    @Published var readingTheme: ReadingTheme = .paperLight
+    @Published var lastEInkTheme: ReadingTheme = .einkCarta
+    @Published var lastNonEInkTheme: ReadingTheme = .paperLight
+    @Published var einkSettings: EInkSettings = EInkSettings.loadFromDefaults()
+    @Published var ambientSnapshot: AmbientSnapshot = AmbientSnapshot()
+    @Published var einkState: EInkRenderState = PaperReflectanceModel.evaluate(
+        theme: .paperLight,
+        settings: EInkSettings.loadFromDefaults(),
+        ambient: AmbientSnapshot()
+    )
+    weak var ambientBridge: AmbientLightBridge?
+    var suppressThemePersistence: Bool = false
+    var isReaderActiveForHardware: Bool = false
     @Published var viewLevel: SpatialViewLevel = .wholeBook
     @Published var isSpreadMode = false
     @Published var canGoBack = false
@@ -346,7 +369,7 @@ final class BoardViewModel: ObservableObject {
     }
 
     func notifyReadingScroll() {
-        guard !isOverview, !showSearch, !showChapterPicker, !showZoomMenu else { return }
+        guard !isOverview, !showSearch, !showChapterPicker, !showZoomMenu, !showEInkLab else { return }
         chromeHideWork?.cancel()
         bottomHideWork?.cancel()
         if isChromeVisible {
@@ -362,9 +385,9 @@ final class BoardViewModel: ObservableObject {
         if !isChromeVisible {
             withAnimation(.easeOut(duration: 0.16)) { isChromeVisible = true }
         }
-        if autoHide && !isOverview && !showSearch && !showChapterPicker && !showZoomMenu {
+        if autoHide && !isOverview && !showSearch && !showChapterPicker && !showZoomMenu && !showEInkLab {
             let work = DispatchWorkItem { [weak self] in
-                guard let self = self, !self.isOverview, !self.showSearch, !self.showChapterPicker, !self.showZoomMenu else { return }
+                guard let self = self, !self.isOverview, !self.showSearch, !self.showChapterPicker, !self.showZoomMenu, !self.showEInkLab else { return }
                 withAnimation(.easeInOut(duration: 0.35)) { self.isChromeVisible = false }
             }
             chromeHideWork = work
@@ -377,9 +400,9 @@ final class BoardViewModel: ObservableObject {
         if !isBottomChromeVisible {
             withAnimation(.easeOut(duration: 0.16)) { isBottomChromeVisible = true }
         }
-        if autoHide && !isOverview && !showSearch && !showChapterPicker && !showZoomMenu {
+        if autoHide && !isOverview && !showSearch && !showChapterPicker && !showZoomMenu && !showEInkLab {
             let work = DispatchWorkItem { [weak self] in
-                guard let self = self, !self.isOverview, !self.showSearch, !self.showChapterPicker, !self.showZoomMenu else { return }
+                guard let self = self, !self.isOverview, !self.showSearch, !self.showChapterPicker, !self.showZoomMenu, !self.showEInkLab else { return }
                 withAnimation(.easeInOut(duration: 0.35)) { self.isBottomChromeVisible = false }
             }
             bottomHideWork = work
@@ -387,9 +410,104 @@ final class BoardViewModel: ObservableObject {
         }
     }
 
+    func setReadingTheme(_ theme: ReadingTheme, persist: Bool = true) {
+        readingTheme = theme
+        darkMode = theme.isDarkChrome
+        if theme.isEInk {
+            lastEInkTheme = theme
+            if persist && !suppressThemePersistence {
+                UserDefaults.standard.set(theme.rawValue, forKey: EInkSettings.lastEInkThemeDefaultsKey)
+            }
+        } else {
+            lastNonEInkTheme = theme
+        }
+        if persist && !suppressThemePersistence {
+            UserDefaults.standard.set(theme.rawValue, forKey: EInkSettings.themeDefaultsKey)
+        }
+        renderer?.readingTheme = theme
+        renderer?.darkMode = theme.isDarkChrome
+        recomputeEInkState(reconcileHardware: true)
+    }
+
     func toggleTheme() {
-        darkMode.toggle()
-        renderer?.darkMode = darkMode
+        setReadingTheme(readingTheme.nextTheme)
+    }
+
+    func toggleEInkMode() {
+        if readingTheme.isEInk {
+            setReadingTheme(lastNonEInkTheme)
+        } else {
+            setReadingTheme(lastEInkTheme)
+        }
+    }
+
+    func toggleEInkLab() {
+        showSearch = false
+        showChapterPicker = false
+        showZoomMenu = false
+        showEInkLab.toggle()
+        if showEInkLab {
+            revealChrome(autoHide: false)
+        }
+    }
+
+    func updateEInkSettings(_ mutate: (inout EInkSettings) -> Void) {
+        var next = einkSettings
+        mutate(&next)
+        next = next.sanitized()
+        einkSettings = next
+        if !suppressThemePersistence {
+            next.saveToDefaults()
+        }
+        if !readingTheme.isEInk {
+            setReadingTheme(lastEInkTheme)
+        } else {
+            renderer?.einkSettings = next
+            recomputeEInkState(reconcileHardware: true)
+        }
+    }
+
+    func setSyncHardwareBacklight(_ enabled: Bool) {
+        if enabled {
+            ambientBridge?.resetManualNudgePause()
+        }
+        updateEInkSettings { $0.syncHardwareBacklight = enabled }
+        if !enabled {
+            ambientBridge?.restoreHardwareBrightnessIfNeeded()
+        }
+    }
+
+    func resetEInkSettings() {
+        ambientBridge?.restoreHardwareBrightnessIfNeeded()
+        let fresh = EInkSettings()
+        einkSettings = fresh
+        if !suppressThemePersistence {
+            fresh.saveToDefaults()
+        }
+        renderer?.einkSettings = fresh
+        recomputeEInkState(reconcileHardware: true)
+    }
+
+    func applyAmbientSnapshot(_ snap: AmbientSnapshot, isReaderActive: Bool) {
+        ambientSnapshot = snap
+        recomputeEInkState(reconcileHardware: isReaderActive)
+    }
+
+    func recomputeEInkState(reconcileHardware: Bool) {
+        let st = PaperReflectanceModel.evaluate(
+            theme: readingTheme,
+            settings: einkSettings,
+            ambient: ambientSnapshot
+        )
+        einkState = st
+        renderer?.einkSettings = einkSettings
+        if reconcileHardware {
+            let wantHW = isReaderActiveForHardware && !suppressThemePersistence && readingTheme.isEInk && einkSettings.syncHardwareBacklight && einkSettings.adaptiveReflectance
+            ambientBridge?.reconcileHardwareBrightness(
+                desiredLinear: st.desiredHardwareLinearBrightness,
+                active: wantHW
+            )
+        }
     }
 
     func toggleChapterContactSheet() {
@@ -423,6 +541,7 @@ final class BoardViewModel: ObservableObject {
     func fitChapter(_ chapterIndex: Int? = nil) {
         showZoomMenu = false
         showChapterPicker = false
+        showEInkLab = false
         clearSelection()
         closeDictionaryPopover()
         let idx = chapterIndex ?? max(0, currentChapterIndex)
@@ -531,6 +650,7 @@ final class BoardViewModel: ObservableObject {
         dismissInspector()
         showChapterPicker = false
         showZoomMenu = false
+        showEInkLab = false
         if openContactSheet {
             fitChapter(ch.id)
         } else {
@@ -599,6 +719,7 @@ final class BoardViewModel: ObservableObject {
         if showSearch { showSearch = false }
         if showChapterPicker { showChapterPicker = false }
         if showZoomMenu { showZoomMenu = false }
+        if showEInkLab { showEInkLab = false }
         if showDictionaryPopover { closeDictionaryPopover() }
     }
 
@@ -681,6 +802,7 @@ final class BoardViewModel: ObservableObject {
             showSearch = false
             showChapterPicker = false
             showZoomMenu = false
+            showEInkLab = false
             dismissInspector()
             dictionarySessionID = UUID()
             showDictionaryPopover = true
@@ -704,6 +826,7 @@ final class BoardViewModel: ObservableObject {
         showSearch = false
         showChapterPicker = false
         showZoomMenu = false
+        showEInkLab = false
         dismissInspector()
         dictionaryAnnotationRecord = nil
         renderer?.syncDictionaryRecordSnapshot(nil)
@@ -726,6 +849,7 @@ final class BoardViewModel: ObservableObject {
         showSearch = false
         showChapterPicker = false
         showZoomMenu = false
+        showEInkLab = false
         dismissInspector()
 
         dictionaryAnnotationRecord = record
@@ -1079,7 +1203,12 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
     private var animTo: (Double, Double, Double) = (0, 0, 1)
     private var isAnimating = false
 
+    static let livePixelFormat: MTLPixelFormat = .rgba16Float
+
     var darkMode: Bool = false
+    var readingTheme: ReadingTheme = .paperLight
+    var einkSettings: EInkSettings = EInkSettings()
+    weak var ambientBridge: AmbientLightBridge?
     var highlightedPage: Int = -1
     var previewHighlightPage: Int = -1
     var activeSearchHitPages: Set<Int> = []
@@ -1151,11 +1280,11 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
         }
         let library = try device.makeLibrary(source: SlugShaderSource.metalSource, options: opts)
 
-        func makePipe(vs: String, fs: String, blend: Bool) throws -> MTLRenderPipelineState {
+        func makePipe(vs: String, fs: String, blend: Bool, pixelFormat: MTLPixelFormat) throws -> MTLRenderPipelineState {
             let desc = MTLRenderPipelineDescriptor()
             desc.vertexFunction = library.makeFunction(name: vs)
             desc.fragmentFunction = library.makeFunction(name: fs)
-            desc.colorAttachments[0].pixelFormat = .bgra8Unorm_srgb
+            desc.colorAttachments[0].pixelFormat = pixelFormat
             if blend {
                 let ca = desc.colorAttachments[0]!
                 ca.isBlendingEnabled = true
@@ -1169,22 +1298,30 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
             return try device.makeRenderPipelineState(descriptor: desc)
         }
 
-        self.deskPipeline = try makePipe(vs: "desk_grid_vs", fs: "desk_grid_fs", blend: true)
-        self.sheetPipeline = try makePipe(vs: "page_sheet_vs", fs: "page_sheet_fs", blend: true)
-        self.linePipeline = try makePipe(vs: "line_lod_vs", fs: "line_lod_fs", blend: true)
-        self.rectPipeline = try makePipe(vs: "rect_vs", fs: "rect_fs", blend: true)
-        self.slugPipeline = try makePipe(vs: "slug_vs", fs: "slug_fs", blend: true)
-        self.rasterPipeline = try makePipe(vs: "raster_vs", fs: "raster_fs", blend: true)
-        self.annotPipeline = try makePipe(vs: "annot_vs", fs: "annot_fs", blend: true)
+        let liveFmt = Self.livePixelFormat
+        self.deskPipeline = try makePipe(vs: "desk_grid_vs", fs: "desk_grid_fs", blend: true, pixelFormat: liveFmt)
+        self.sheetPipeline = try makePipe(vs: "page_sheet_vs", fs: "page_sheet_fs", blend: true, pixelFormat: liveFmt)
+        self.linePipeline = try makePipe(vs: "line_lod_vs", fs: "line_lod_fs", blend: true, pixelFormat: liveFmt)
+        self.rectPipeline = try makePipe(vs: "rect_vs", fs: "rect_fs", blend: true, pixelFormat: liveFmt)
+        self.slugPipeline = try makePipe(vs: "slug_vs", fs: "slug_fs", blend: true, pixelFormat: liveFmt)
+        self.rasterPipeline = try makePipe(vs: "raster_vs", fs: "raster_fs", blend: true, pixelFormat: liveFmt)
+        self.annotPipeline = try makePipe(vs: "annot_vs", fs: "annot_fs", blend: true, pixelFormat: liveFmt)
+
+        // PreviewRenderer renders into .bgra8Unorm_srgb offscreen thumbnails; build matching pipelines from the same library.
+        let prevSheet = try makePipe(vs: "page_sheet_vs", fs: "page_sheet_fs", blend: true, pixelFormat: .bgra8Unorm_srgb)
+        let prevLine = try makePipe(vs: "line_lod_vs", fs: "line_lod_fs", blend: true, pixelFormat: .bgra8Unorm_srgb)
+        let prevRect = try makePipe(vs: "rect_vs", fs: "rect_fs", blend: true, pixelFormat: .bgra8Unorm_srgb)
+        let prevSlug = try makePipe(vs: "slug_vs", fs: "slug_fs", blend: true, pixelFormat: .bgra8Unorm_srgb)
+        let prevRaster = try makePipe(vs: "raster_vs", fs: "raster_fs", blend: true, pixelFormat: .bgra8Unorm_srgb)
         self.previewRenderer = PreviewRenderer(
             device: device,
             store: store,
             rasterCache: self.rasterCache,
-            sheetPipeline: self.sheetPipeline,
-            linePipeline: self.linePipeline,
-            rectPipeline: self.rectPipeline,
-            slugPipeline: self.slugPipeline,
-            rasterPipeline: self.rasterPipeline
+            sheetPipeline: prevSheet,
+            linePipeline: prevLine,
+            rectPipeline: prevRect,
+            slugPipeline: prevSlug,
+            rasterPipeline: prevRaster
         )
 
         let pageCount = max(1, store.pages.count)
@@ -1963,7 +2100,6 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
         guard benchActive, benchStageIdx < benchStages.count else { return }
         let spec = benchStages[benchStageIdx]
         let t = Double(benchFrameInStage) / Double(max(1, spec.frames - 1))
-        darkMode = spec.dark
 
         let w = max(store.header.worldMaxX - store.header.worldMinX, 612.0)
         let h = max(store.header.worldMaxY - store.header.worldMinY, 792.0)
@@ -2081,7 +2217,6 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
                 }
                 DispatchQueue.main.async {
                     self.viewModel?.benchStatus = "Benchmark complete (5/5 stages saved)"
-                    self.viewModel?.darkMode = self.darkMode
                 }
                 if benchExitOnComplete {
                     screenshotGroup.notify(queue: .main) {
@@ -2156,13 +2291,28 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
         let vMinY = camY - halfWorldH
         let vMaxY = camY + halfWorldH
 
+        let activeTheme: ReadingTheme
+        if benchActive, benchStageIdx < benchStages.count {
+            let spec = benchStages[benchStageIdx]
+            activeTheme = spec.dark ? .silverDark : (readingTheme.isEInk ? readingTheme : .paperLight)
+        } else {
+            activeTheme = readingTheme
+        }
+        let ambSnap = ambientBridge?.latestSnapshot() ?? AmbientSnapshot()
+        let renderState = PaperReflectanceModel.evaluate(
+            theme: activeTheme,
+            settings: einkSettings,
+            ambient: ambSnap
+        )
+
         let rpd = MTLRenderPassDescriptor()
         rpd.colorAttachments[0].texture = drawable.texture
-        if darkMode {
-            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0.011, green: 0.011, blue: 0.012, alpha: 1.0)
-        } else {
-            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0.825, green: 0.818, blue: 0.785, alpha: 1.0)
-        }
+        rpd.colorAttachments[0].clearColor = MTLClearColor(
+            red: Double(renderState.deskClearColor.x),
+            green: Double(renderState.deskClearColor.y),
+            blue: Double(renderState.deskClearColor.z),
+            alpha: 1.0
+        )
         rpd.colorAttachments[0].loadAction = .clear
         rpd.colorAttachments[0].storeAction = .store
 
@@ -2282,13 +2432,9 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
             }
         }
 
-        let paperCol: SIMD4<Float> = darkMode
-            ? SIMD4<Float>(0.0155, 0.0155, 0.016, 1.0)
-            : SIMD4<Float>(0.964, 0.956, 0.922, 1.0)
-        let inkCol: SIMD4<Float> = darkMode
-            ? SIMD4<Float>(0.68, 0.68, 0.67, 1.0)
-            : SIMD4<Float>(0.012, 0.012, 0.011, 1.0)
-        let gammaInv: Float = darkMode ? 1.0 : (1.0 / 1.45)
+        let paperCol = renderState.paperColor
+        let inkCol = renderState.inkColor
+        let gammaInv = renderState.gammaInv
 
         let lodStride: UInt32
         let lineScaleY: Float
@@ -2296,15 +2442,15 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
         if maxLodPagePxH < 18.0 {
             lodStride = 4
             lineScaleY = 2.4
-            lineAlpha = darkMode ? 0.34 : 0.38
+            lineAlpha = activeTheme.isDarkChrome ? 0.34 : 0.38
         } else if maxLodPagePxH < 48.0 {
             lodStride = 2
             lineScaleY = 1.45
-            lineAlpha = darkMode ? 0.42 : 0.48
+            lineAlpha = activeTheme.isDarkChrome ? 0.42 : 0.48
         } else {
             lodStride = 1
             lineScaleY = 1.0
-            lineAlpha = darkMode ? 0.52 : 0.60
+            lineAlpha = activeTheme.isDarkChrome ? 0.52 : 0.60
         }
 
         var uniforms = CameraUniforms(
@@ -2316,10 +2462,12 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
             lineAlpha: lineAlpha,
             paperColor: paperCol,
             inkColor: inkCol,
-            recolorMode: darkMode ? 1.0 : 0.0,
+            recolorMode: renderState.recolorMode,
             lodStride: lodStride,
             focusFade: 1.0,
-            pad1: 0
+            einkGrain: renderState.einkGrain,
+            einkTintScale: renderState.einkTintScale,
+            einkParams: renderState.einkParams
         )
 
         // Precompute dual-octave dot-grid spacing once on CPU (eliminates per-pixel log2/exp2).
@@ -2337,13 +2485,14 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
             camPos: SIMD2<Float>(Float(renderCamX), Float(camY)),
             halfViewWorld: SIMD2<Float>(Float(halfWorldW), Float(halfWorldH)),
             pxPerUnit: pxPerUnit,
-            recolorMode: darkMode ? 1.0 : 0.0,
-            gridOpacity: darkMode ? 0.22 : 0.34,
+            recolorMode: renderState.recolorMode,
+            gridOpacity: activeTheme.isEInk ? 0.24 : (activeTheme.isDarkChrome ? 0.22 : 0.34),
             step0: gridStep0,
             step1: gridStep1,
             fade0: 1.0 - smooth01(0.15, 0.92, gridFrac),
             fade1: smooth01(0.08, 0.85, gridFrac),
-            pad: 0
+            pad: 0,
+            deskTintScale: renderState.deskTintScale
         )
 
         var drawCalls = 0
@@ -2630,13 +2779,16 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
         var captureBuf: MTLBuffer? = nil
         var captureW = 0
         var captureH = 0
+        var captureFmt: MTLPixelFormat = .bgra8Unorm_srgb
         let capturePath = pendingScreenshotPath
         pendingScreenshotPath = nil
         if capturePath != nil {
             let tex = drawable.texture
             captureW = tex.width
             captureH = tex.height
-            let bpr = captureW * 4
+            captureFmt = tex.pixelFormat
+            let bpp = (captureFmt == .rgba16Float) ? 8 : 4
+            let bpr = captureW * bpp
             if let buf = device.makeBuffer(length: bpr * captureH, options: .storageModeShared),
                let blit = commandBuffer.makeBlitCommandEncoder() {
                 blit.copy(
@@ -2672,7 +2824,7 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
             let gpuMs = (cb.gpuEndTime > cb.gpuStartTime) ? (cb.gpuEndTime - cb.gpuStartTime) * 1000.0 : 0.0
             if let path = capturePath, let buf = captureBuf {
                 DispatchQueue.global(qos: .utility).async {
-                    Self.writeBGRA8ToPNG(buffer: buf, width: captureW, height: captureH, path: path)
+                    Self.writeDrawableToPNG(buffer: buf, width: captureW, height: captureH, pixelFormat: captureFmt, path: path)
                     sg.leave()
                 }
             }
@@ -2808,7 +2960,15 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
                 currentChapter: chTitle,
                 currentPage: reportedPageIndex + 1,
                 lodLabel: lodLabel,
-                darkMode: darkMode,
+                darkMode: activeTheme.isDarkChrome,
+                readingTheme: activeTheme,
+                ambientLux: ambSnap.lux,
+                ambientCCT: ambSnap.cctKelvin,
+                targetWhiteNits: renderState.targetWhiteNits,
+                panelWhiteNits: ambSnap.panelSdrWhiteNits,
+                ambientWhiteRatio: renderState.ambientWhiteRatio,
+                trueToneEnabled: ambSnap.trueToneEnabled,
+                einkRegime: renderState.regime.rawValue,
                 rssMiB: isDevHud ? Self.currentRssMiB() : 0,
                 loadTimeMs: store.loadTimeMs
             )
@@ -2831,12 +2991,37 @@ final class BoardMetalRenderer: NSObject, CAMetalDisplayLinkDelegate {
         return Double(info.phys_footprint) / (1024.0 * 1024.0)
     }
 
-    private static func writeBGRA8ToPNG(buffer: MTLBuffer, width: Int, height: Int, path: String) {
+    private static func writeDrawableToPNG(buffer: MTLBuffer, width: Int, height: Int, pixelFormat: MTLPixelFormat, path: String) {
         let bpr = width * 4
-        let data = Data(bytes: buffer.contents(), count: bpr * height)
+        let data: Data
+        let bitmapInfo: CGBitmapInfo
+        if pixelFormat == .rgba16Float {
+            let count = width * height
+            var out = Data(count: bpr * height)
+            let src = buffer.contents().bindMemory(to: Float16.self, capacity: count * 4)
+            out.withUnsafeMutableBytes { rawDst in
+                guard let dst = rawDst.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                @inline(__always) func linToSrgb8(_ x: Float) -> UInt8 {
+                    let c = min(max(x.isFinite ? x : 0.0, 0.0), 1.0)
+                    let s = (c <= 0.0031308) ? (12.92 * c) : (1.055 * pow(c, 1.0 / 2.4) - 0.055)
+                    return UInt8(min(max((s * 255.0).rounded(), 0.0), 255.0))
+                }
+                for i in 0..<count {
+                    let si = i * 4
+                    dst[si]     = linToSrgb8(Float(src[si]))
+                    dst[si + 1] = linToSrgb8(Float(src[si + 1]))
+                    dst[si + 2] = linToSrgb8(Float(src[si + 2]))
+                    dst[si + 3] = 255
+                }
+            }
+            data = out
+            bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        } else {
+            data = Data(bytes: buffer.contents(), count: bpr * height)
+            bitmapInfo = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        }
         guard let provider = CGDataProvider(data: data as CFData) else { return }
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
         guard let cgImg = CGImage(
             width: width,
             height: height,
@@ -2890,10 +3075,11 @@ final class InteractiveBoardMetalView: NSView, NSMenuDelegate {
         super.init(frame: frame)
         self.wantsLayer = true
         metalLayer.device = renderer.device
-        metalLayer.pixelFormat = .bgra8Unorm_srgb
+        metalLayer.pixelFormat = BoardMetalRenderer.livePixelFormat
         metalLayer.framebufferOnly = false
         metalLayer.isOpaque = true
-        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
+        metalLayer.wantsExtendedDynamicRangeContent = true
         metalLayer.presentsWithTransaction = false
         metalLayer.displaySyncEnabled = true
         metalLayer.maximumDrawableCount = 3
@@ -2927,6 +3113,7 @@ final class InteractiveBoardMetalView: NSView, NSMenuDelegate {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateDrawableSize()
+        boardRenderer?.ambientBridge?.updateScreenContext(screen: window?.screen, appActive: NSApplication.shared.isActive)
         if window != nil && displayLink == nil, let renderer = boardRenderer {
             let link = CAMetalDisplayLink(metalLayer: metalLayer)
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
@@ -2949,6 +3136,7 @@ final class InteractiveBoardMetalView: NSView, NSMenuDelegate {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         updateDrawableSize()
+        boardRenderer?.ambientBridge?.updateScreenContext(screen: window?.screen, appActive: NSApplication.shared.isActive)
     }
 
     private func updateDrawableSize() {
@@ -2979,7 +3167,7 @@ final class InteractiveBoardMetalView: NSView, NSMenuDelegate {
     override func mouseMoved(with event: NSEvent) {
         guard let r = boardRenderer, let vm = r.viewModel,
               r.viewLevel == .reading,
-              !vm.showSearch, !vm.showChapterPicker, !vm.showZoomMenu else {
+              !vm.showSearch, !vm.showChapterPicker, !vm.showZoomMenu, !vm.showEInkLab else {
             setCursor(iBeam: false, hand: false)
             return
         }
@@ -3227,7 +3415,7 @@ final class InteractiveBoardMetalView: NSView, NSMenuDelegate {
         currentDragSelection = nil
 
         if draggedDistance < 4.5, let r = boardRenderer, let vm = r.viewModel {
-            let hadOverlays = vm.showSearch || vm.showChapterPicker || vm.showZoomMenu
+            let hadOverlays = vm.showSearch || vm.showChapterPicker || vm.showZoomMenu || vm.showEInkLab
             if hadOverlays {
                 vm.closeOverlays()
             } else if vm.showDictionaryPopover {
@@ -3562,7 +3750,7 @@ func handleReaderKey(event: NSEvent, renderer r: BoardMetalRenderer, vm: BoardVi
             vm.quickHighlightMode = false
             return true
         }
-        if vm.showSearch || vm.showChapterPicker || vm.showZoomMenu {
+        if vm.showSearch || vm.showChapterPicker || vm.showZoomMenu || vm.showEInkLab {
             vm.closeOverlays()
             return true
         }
@@ -3660,6 +3848,7 @@ func handleReaderKey(event: NSEvent, renderer r: BoardMetalRenderer, vm: BoardVi
         case "k", "f", "g":
             vm.showChapterPicker = false
             vm.showZoomMenu = false
+            vm.showEInkLab = false
             vm.showSearch.toggle()
             if vm.showSearch { vm.revealChrome(autoHide: false) }
             return true
@@ -3671,6 +3860,7 @@ func handleReaderKey(event: NSEvent, renderer r: BoardMetalRenderer, vm: BoardVi
         case "\\":
             vm.showSearch = false
             vm.showZoomMenu = false
+            vm.showEInkLab = false
             vm.showChapterPicker.toggle()
             if vm.showChapterPicker { vm.revealChrome(autoHide: false) }
             return true
@@ -3728,6 +3918,22 @@ func handleReaderKey(event: NSEvent, renderer r: BoardMetalRenderer, vm: BoardVi
         return true
     }
 
+    // Shift+E toggles the floating E Ink & Paper Lab control popover.
+    if mods.contains(.shift) && !mods.contains(.command) && chars == "e" {
+        vm.toggleEInkLab()
+        return true
+    }
+
+    // While the E Ink Lab popover is open, allow Tab/Shift+Tab, arrows, and Space to drive its SwiftUI controls.
+    if vm.showEInkLab && !mods.contains(.command) && !mods.contains(.control) {
+        switch keyCode {
+        case 48, 49, 123, 124, 125, 126: // Tab, Space, Arrows
+            return false
+        default:
+            break
+        }
+    }
+
     // Special physical keys (arrows, Space, Tab/Shift+Tab, Backspace, PageUp/Down).
     switch keyCode {
     case 124, 121: // Right Arrow, PageDown
@@ -3765,16 +3971,19 @@ func handleReaderKey(event: NSEvent, renderer r: BoardMetalRenderer, vm: BoardVi
     case "]": vm.nextChapter(); return true
     case "[": vm.prevChapter(); return true
     case "t": vm.toggleTheme(); return true
+    case "e": vm.toggleEInkMode(); return true
     case "d": vm.showHud.toggle(); return true
     case "c":
         vm.showSearch = false
         vm.showZoomMenu = false
+        vm.showEInkLab = false
         vm.showChapterPicker.toggle()
         if vm.showChapterPicker { vm.revealChrome(autoHide: false) }
         return true
     case "/", "g":
         vm.showChapterPicker = false
         vm.showZoomMenu = false
+        vm.showEInkLab = false
         vm.showSearch = true
         vm.revealChrome(autoHide: false)
         return true

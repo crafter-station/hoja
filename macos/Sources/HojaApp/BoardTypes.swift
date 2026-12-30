@@ -131,7 +131,7 @@ struct PageSheetGPU {
     var dimAmount: Float
 }
 
-/// GPU-side camera uniforms shared across all passes (80 bytes, 16-byte aligned).
+/// GPU-side camera uniforms shared across all passes (112 bytes, 16-byte aligned).
 struct CameraUniforms {
     var pageOffset: SIMD2<Float>
     var zoomScale: SIMD2<Float>
@@ -141,13 +141,15 @@ struct CameraUniforms {
     var lineAlpha: Float
     var paperColor: SIMD4<Float>
     var inkColor: SIMD4<Float>
-    var recolorMode: Float // 0.0 = Paper Light, 1.0 = Silver Point OKLab Dark
+    var recolorMode: Float // 0.0 = Paper Light, 1.0 = Silver Point OKLab Dark, 2.0 = E Ink Carta, 3.0 = E Ink Kaleido
     var lodStride: UInt32
     var focusFade: Float   // 1.0 = crisp active page, <1.0 = dimmed neighbor page in reading focus
-    var pad1: Float
+    var einkGrain: Float   // 0.0..1.0 page-space microcapsule/fiber grain amplitude
+    var einkTintScale: SIMD4<Float> // xyz = linear RGB chromatic adaptation * luminanceScale, w = relative black floor
+    var einkParams: SIMD4<Float>    // x = kaleido chroma, y = photoDither16 (0/1), z = deskFactor, w = contrastExp
 }
 
-/// GPU-side uniforms for the subtle procedural spatial dot-grid desk pass (48 bytes).
+/// GPU-side uniforms for the subtle procedural spatial dot-grid desk pass (64 bytes, 16-byte aligned).
 struct DeskUniforms {
     var camPos: SIMD2<Float>
     var halfViewWorld: SIMD2<Float>
@@ -159,6 +161,7 @@ struct DeskUniforms {
     var fade0: Float
     var fade1: Float
     var pad: Float
+    var deskTintScale: SIMD4<Float>
 }
 
 /// 48 bytes, 16-byte aligned. GPU quad for highlights, underlines (solid/dotted), and active text selection.
@@ -183,6 +186,8 @@ enum BoardLayoutCheck {
         precondition(MemoryLayout<RasterRegion>.stride == 32, "RasterRegion stride mismatch")
         precondition(MemoryLayout<PageTextSpan>.stride == 16, "PageTextSpan stride mismatch")
         precondition(MemoryLayout<PageSheetGPU>.stride == 32, "PageSheetGPU stride mismatch")
+        precondition(MemoryLayout<CameraUniforms>.stride == 112, "CameraUniforms stride mismatch")
+        precondition(MemoryLayout<DeskUniforms>.stride == 64, "DeskUniforms stride mismatch")
         precondition(MemoryLayout<AnnotQuadGPU>.stride == 48, "AnnotQuadGPU stride mismatch")
     }
 }

@@ -28,7 +28,8 @@ struct LaunchConfig {
     var benchOutDir: String
     var initialPage1: Int?
     var initialChapter: Int?
-    var initialDark: Bool
+    var initialTheme: ReadingTheme?
+    var initialDark: Bool { initialTheme == .silverDark }
     var initialSearch: String?
     var initialSidebarOverride: Bool?
     var initialSidebarTab: SidebarTab?
@@ -38,6 +39,7 @@ struct LaunchConfig {
         initialPage1 != nil
             || initialChapter != nil
             || initialSearch != nil
+            || initialTheme != nil
             || initialSidebarTab == .index
             || initialSidebarTab == .notes
     }
@@ -52,7 +54,7 @@ struct LaunchConfig {
         var outDir = "/tmp/hoja-stacks/bench"
         var initPage: Int? = nil
         var initChapter: Int? = nil
-        var initDark = false
+        var initTheme: ReadingTheme? = nil
         var initSearch: String? = nil
         var sidebarOverride: Bool? = nil
         var sidebarTab: SidebarTab? = nil
@@ -79,7 +81,11 @@ struct LaunchConfig {
             case "--chapter":
                 if i + 1 < args.count, let n = Int(args[i + 1]) { initChapter = n; i += 1 }
             case "--dark":
-                initDark = true
+                initTheme = .silverDark
+            case "--eink":
+                initTheme = .einkCarta
+            case "--kaleido":
+                initTheme = .einkKaleido
             case "--library":
                 openLib = true
             case "--search":
@@ -123,7 +129,7 @@ struct LaunchConfig {
             benchOutDir: outDir,
             initialPage1: initPage,
             initialChapter: initChapter,
-            initialDark: initDark,
+            initialTheme: initTheme,
             initialSearch: initSearch,
             initialSidebarOverride: sidebarOverride,
             initialSidebarTab: sidebarTab,
@@ -339,7 +345,7 @@ private final class BoardRootContainerView: NSView {
             if pt.x <= 156 {
                 return true
             }
-            let visible = vm.isChromeVisible || vm.isOverview || vm.showSearch || vm.showChapterPicker || vm.showZoomMenu || vm.store == nil
+            let visible = vm.isChromeVisible || vm.isOverview || vm.showSearch || vm.showChapterPicker || vm.showZoomMenu || vm.showEInkLab || vm.store == nil
             return visible
         }
         addSubview(titlebarHost)
@@ -507,6 +513,18 @@ private final class BoardRootContainerView: NSView {
                         return true
                     }
                 }
+                if vm.showEInkLab {
+                    let measured = vm.einkLabCardSize
+                    let boxW = max(312, measured.width) + 12
+                    let boxH = min(max(180, measured.height) + 12, max(180, h - 52))
+                    let right = w - 8
+                    let left = max(6, right - boxW)
+                    let topY = h - 44
+                    let botY = max(6, topY - boxH)
+                    if localPt.x >= left && localPt.x <= right && localPt.y >= botY && localPt.y <= topY {
+                        return true
+                    }
+                }
                 if vm.showZoomMenu {
                     let boxW = min(760, w)
                     let zLeft = (w - boxW) * 0.5
@@ -555,7 +573,7 @@ private final class BoardRootContainerView: NSView {
                         return true
                     }
                 }
-                if vm.showHud && localPt.y >= 54 && localPt.y <= 136 && localPt.x <= min(540, w) {
+                if vm.showHud && localPt.y >= 54 && localPt.y <= 172 && localPt.x <= min(620, w) {
                     return true
                 }
                 if localPt.y <= 78 {
@@ -565,7 +583,7 @@ private final class BoardRootContainerView: NSView {
                         return true
                     }
                 }
-                if !vm.isOverview && !vm.showSearch && !vm.showChapterPicker && !vm.showZoomMenu {
+                if !vm.isOverview && !vm.showSearch && !vm.showChapterPicker && !vm.showZoomMenu && !vm.showEInkLab {
                     let midY = h * 0.5
                     if abs(localPt.y - midY) <= 95 && (localPt.x <= 60 || localPt.x >= w - 60) {
                         return true
@@ -1224,6 +1242,18 @@ private struct DevTelemetryHudView: View {
             }
             .font(.system(size: 10.5, design: .monospaced))
             .foregroundStyle(ContactSheetStyle.textSecondary)
+            HStack(spacing: 10) {
+                Text(vm.telemetry.readingTheme.displayName)
+                    .foregroundStyle(vm.telemetry.readingTheme.isEInk ? ContactSheetStyle.accentOrange : ContactSheetStyle.textPrimary)
+                Text(String(format: "ALS %.0f lx · %.0f K", vm.telemetry.ambientLux, vm.telemetry.ambientCCT))
+                Text(String(format: "Target %.1f / Panel %.0f nits", vm.telemetry.targetWhiteNits, vm.telemetry.panelWhiteNits))
+                Text(String(format: "WR %.2f", vm.telemetry.ambientWhiteRatio))
+                if vm.telemetry.trueToneEnabled {
+                    Text("TT")
+                }
+            }
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(ContactSheetStyle.textSecondary)
             if let status = vm.benchStatus {
                 Text(status)
                     .font(.system(size: 10.5, weight: .semibold))
@@ -1320,7 +1350,7 @@ private struct HojaOverlaysView: View {
             ZStack(alignment: .top) {
                 Color.clear
 
-                if !vm.isOverview && !vm.showSearch && !vm.showChapterPicker && !vm.showZoomMenu {
+                if !vm.isOverview && !vm.showSearch && !vm.showChapterPicker && !vm.showZoomMenu && !vm.showEInkLab {
                     GhostEdgeArrowsView(vm: vm)
                 }
 
@@ -1328,6 +1358,17 @@ private struct HojaOverlaysView: View {
                     ChapterContactSheetPopoverView(vm: vm, store: store)
                         .preferredColorScheme(.dark)
                         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                }
+
+                if vm.showEInkLab {
+                    HStack {
+                        Spacer()
+                        EInkLabPopoverView(vm: vm, maxHeight: max(220, geo.size.height - 64))
+                            .preferredColorScheme(.dark)
+                    }
+                    .padding(.top, 48)
+                    .padding(.trailing, 14)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
                 }
 
                 // Bottom Layer: Unified Contact-Sheet Pill + Optional Dev HUD (stacked cleanly above pill)
@@ -1397,6 +1438,7 @@ private struct HojaOverlaysView: View {
             }
             .animation(.easeOut(duration: 0.16), value: vm.showChapterPicker)
             .animation(.easeOut(duration: 0.16), value: vm.showSearch)
+            .animation(.easeOut(duration: 0.16), value: vm.showEInkLab)
             .animation(.easeOut(duration: 0.14), value: vm.activeSelection)
             .animation(.easeOut(duration: 0.14), value: vm.showDictionaryPopover)
             .animation(.easeOut(duration: 0.14), value: vm.inspectedAnnotation?.compositeID)
@@ -1424,6 +1466,7 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
     var perfActivity: NSObjectProtocol?
     var keyMonitor: Any?
     var notificationObservers: [NSObjectProtocol] = []
+    var workspaceWakeObserver: NSObjectProtocol?
     var cancellables: Set<AnyCancellable> = []
     var pendingFinderURLs: [URL] = []
     let vm = BoardViewModel()
@@ -1432,6 +1475,7 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
     let sidebarState = SidebarChromeState()
     let outlineStore = DocumentOutlineStore()
     let coverStore = CoverStore()
+    let ambientBridge = AmbientLightBridge()
 
     private let indexQueue = DispatchQueue(label: "run.crafter.hoja.index", qos: .userInitiated)
     private var activeOpenGeneration: Int = 0
@@ -1765,6 +1809,9 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
             vm.closeDictionaryPopover()
             vm.dismissInspector()
             endPerfActivityIfNeeded()
+            vm.isReaderActiveForHardware = false
+            ambientBridge.stop()
+            ambientBridge.restoreHardwareBrightnessIfNeeded()
 
             screenMode = .library
             let lm = ensureLibraryModel()
@@ -1797,6 +1844,11 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
             root.updateThemeAppearance(dark: vm.darkMode)
             root.setScreenMode(.reader)
             win.title = vm.displayTitle
+            vm.isReaderActiveForHardware = !config.autoBench
+            if !config.autoBench {
+                ambientBridge.updateScreenContext(screen: win.screen, appActive: NSApplication.shared.isActive)
+                ambientBridge.start()
+            }
             if !root.isFirstResponderInSidebar(), let mv = root.metalView {
                 win.makeFirstResponder(mv)
             }
@@ -1954,6 +2006,28 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
         viewMenu.addItem(filterSidebarItem)
 
         viewMenu.addItem(.separator())
+        let themeMenuItem = NSMenuItem(title: "Reading Theme", action: nil, keyEquivalent: "")
+        let themeSubmenu = NSMenu(title: "Reading Theme")
+        let warmItem = NSMenuItem(title: "Warm Paper", action: #selector(selectWarmPaperThemeAction), keyEquivalent: "")
+        warmItem.target = self
+        themeSubmenu.addItem(warmItem)
+        let darkItem = NSMenuItem(title: "Silver Point Dark", action: #selector(selectSilverDarkThemeAction), keyEquivalent: "")
+        darkItem.target = self
+        themeSubmenu.addItem(darkItem)
+        let cartaItem = NSMenuItem(title: "E Ink Carta 1300 (Monochrome)", action: #selector(selectEInkCartaThemeAction), keyEquivalent: "")
+        cartaItem.target = self
+        themeSubmenu.addItem(cartaItem)
+        let kaleidoItem = NSMenuItem(title: "E Ink Kaleido Color", action: #selector(selectEInkKaleidoThemeAction), keyEquivalent: "")
+        kaleidoItem.target = self
+        themeSubmenu.addItem(kaleidoItem)
+        themeSubmenu.addItem(.separator())
+        let einkLabItem = NSMenuItem(title: "Paper & E Ink Lab…", action: #selector(toggleEInkLabAction), keyEquivalent: "")
+        einkLabItem.target = self
+        themeSubmenu.addItem(einkLabItem)
+        themeMenuItem.submenu = themeSubmenu
+        viewMenu.addItem(themeMenuItem)
+
+        viewMenu.addItem(.separator())
         let prevDocItem = NSMenuItem(title: "Previous PDF in Workspace", action: #selector(prevWorkspaceDocumentAction), keyEquivalent: String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)))
         prevDocItem.keyEquivalentModifierMask = [.option, .command]
         prevDocItem.target = self
@@ -2002,12 +2076,31 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
              #selector(toggleQuickHighlightAction),
              #selector(lookupSelectionAction),
              #selector(prevWorkspaceDocumentAction),
-             #selector(nextWorkspaceDocumentAction):
+             #selector(nextWorkspaceDocumentAction),
+             #selector(toggleEInkLabAction):
+            return screenMode == .reader
+        case #selector(selectWarmPaperThemeAction):
+            menuItem.state = (vm.readingTheme == .paperLight) ? .on : .off
+            return true
+        case #selector(selectSilverDarkThemeAction):
+            menuItem.state = (vm.readingTheme == .silverDark) ? .on : .off
+            return true
+        case #selector(selectEInkCartaThemeAction):
+            menuItem.state = (vm.readingTheme == .einkCarta) ? .on : .off
+            return screenMode == .reader
+        case #selector(selectEInkKaleidoThemeAction):
+            menuItem.state = (vm.readingTheme == .einkKaleido) ? .on : .off
             return screenMode == .reader
         default:
             return true
         }
     }
+
+    @objc func selectWarmPaperThemeAction() { vm.setReadingTheme(.paperLight) }
+    @objc func selectSilverDarkThemeAction() { vm.setReadingTheme(.silverDark) }
+    @objc func selectEInkCartaThemeAction() { vm.setReadingTheme(.einkCarta) }
+    @objc func selectEInkKaleidoThemeAction() { vm.setReadingTheme(.einkKaleido) }
+    @objc func toggleEInkLabAction() { vm.toggleEInkLab() }
 
     @objc func toggleLibraryAction() {
         guard !config.autoBench else { return }
@@ -2657,7 +2750,12 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
         let hasExplicitCameraFlag = applyLaunchFlags && (config.initialPage1 != nil || config.initialChapter != nil)
         let poseToRestore = (hasExplicitCameraFlag || config.autoBench) ? nil : (preferredPose ?? registered.savedPose)
 
-        let wasDark = applyLaunchFlags ? config.initialDark : vm.darkMode
+        let targetTheme: ReadingTheme
+        if applyLaunchFlags, let explicit = config.initialTheme {
+            targetTheme = explicit
+        } else {
+            targetTheme = vm.readingTheme
+        }
         self.renderer?.textCache.invalidate()
         vm.closeOverlays()
         vm.clearSelection()
@@ -2706,10 +2804,9 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
             }
         )
 
-        if wasDark {
-            vm.darkMode = true
-            renderer.darkMode = true
-        }
+        renderer.ambientBridge = config.autoBench ? nil : ambientBridge
+        renderer.einkSettings = vm.einkSettings
+        vm.setReadingTheme(targetTheme, persist: !config.autoBench && !(applyLaunchFlags && config.initialTheme != nil))
 
         let (win, root) = ensureWindowAndContainer()
         let keepSidebarFocus = (screenMode == .reader) && root.isFirstResponderInSidebar()
@@ -2849,9 +2946,41 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
                 self.coverStore.upgradeFromPreviewRenderer(doc: doc, previewRenderer: pr, darkMode: true)
             },
             nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.workspaceStore.refreshAvailabilityAsync()
+                guard let self = self else { return }
+                self.workspaceStore.refreshAvailabilityAsync()
+                if !self.config.autoBench && self.screenMode == .reader {
+                    self.ambientBridge.updateScreenContext(screen: self.window?.screen, appActive: true)
+                }
+            },
+            nc.addObserver(forName: NSWindow.didChangeScreenNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self = self else { return }
+                if !self.config.autoBench {
+                    self.ambientBridge.updateScreenContext(screen: self.window?.screen, appActive: NSApplication.shared.isActive)
+                }
+            },
+            nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self = self else { return }
+                if !self.config.autoBench {
+                    self.ambientBridge.updateScreenContext(screen: self.window?.screen, appActive: NSApplication.shared.isActive)
+                }
             }
         ]
+        workspaceWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            if !self.config.autoBench {
+                self.ambientBridge.retryPendingRestoreIfNeeded()
+                self.ambientBridge.updateScreenContext(screen: self.window?.screen, appActive: NSApplication.shared.isActive)
+            }
+        }
+
+        ambientBridge.onSnapshotUpdated = { [weak self] snap in
+            guard let self = self, !self.config.autoBench else { return }
+            self.vm.applyAmbientSnapshot(snap, isReaderActive: self.screenMode == .reader)
+        }
 
         // Keep sidebar progress subtitle, active index section, and saved reading pose live for the currently mounted renderer.
         vm.$telemetry
@@ -3120,9 +3249,19 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         installMainMenu()
+        vm.ambientBridge = ambientBridge
+        vm.suppressThemePersistence = config.autoBench
         vm.showHud = config.showPerfHud
-        if config.initialDark {
-            vm.darkMode = true
+        if let savedEInk = UserDefaults.standard.string(forKey: EInkSettings.lastEInkThemeDefaultsKey),
+           let parsedEInk = ReadingTheme(rawValue: savedEInk), parsedEInk.isEInk {
+            vm.lastEInkTheme = parsedEInk
+        }
+        if let explicitTheme = config.initialTheme {
+            vm.setReadingTheme(explicitTheme, persist: false)
+        } else if !config.autoBench,
+                  let savedTheme = UserDefaults.standard.string(forKey: EInkSettings.themeDefaultsKey),
+                  let parsed = ReadingTheme(rawValue: savedTheme) {
+            vm.setReadingTheme(parsed, persist: false)
         }
 
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -3452,11 +3591,19 @@ final class HojaAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidati
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        ambientBridge.updateScreenContext(screen: window?.screen, appActive: false)
+        ambientBridge.restoreHardwareBrightnessIfNeeded()
         persistCurrentReadingPose()
         workspaceStore.flushSaveNow()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let obs = workspaceWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            workspaceWakeObserver = nil
+        }
+        ambientBridge.stop()
+        ambientBridge.restoreHardwareBrightnessIfNeeded()
         persistCurrentReadingPose()
         workspaceStore.flushSaveNow()
         renderer?.textCache.invalidate()

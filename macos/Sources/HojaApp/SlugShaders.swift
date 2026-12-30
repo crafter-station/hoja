@@ -24,10 +24,12 @@ struct CameraUniforms {
     float  lineAlpha;
     float4 paperColor;
     float4 inkColor;
-    float  recolorMode; // 0.0 = Paper Light, 1.0 = Silver Point OKLab Dark
+    float  recolorMode; // 0.0 = Paper Light, 1.0 = Silver Point OKLab Dark, 2.0 = E Ink Carta, 3.0 = E Ink Kaleido
     uint   lodStride;
     float  focusFade;
-    float  pad1;
+    float  einkGrain;
+    float4 einkTintScale;
+    float4 einkParams;
 };
 
 struct DeskUniforms {
@@ -41,6 +43,7 @@ struct DeskUniforms {
     float  fade0;
     float  fade1;
     float  pad;
+    float4 deskTintScale;
 };
 
 struct SlugGlyphMeta {
@@ -121,20 +124,78 @@ inline float3 oklab_to_linear(float3 lab) {
     ));
 }
 
-inline float3 theme_recolor(float3 linRgb, float recolorMode) {
+// ---------------------------------------------------------------------------
+// E Ink Carta 1300 / Kaleido Color Virtual Reflectance Helpers
+// ---------------------------------------------------------------------------
+
+inline float eink_hash21(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+inline float eink_value_noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = eink_hash21(i);
+    float b = eink_hash21(i + float2(1.0, 0.0));
+    float c = eink_hash21(i + float2(0.0, 1.0));
+    float d = eink_hash21(i + float2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+/// Stationary page-anchored microcapsule + subtle cotton fiber modulation in [-1, +1].
+/// Smoothly mip-attenuated by pxPerUnit so overview zooms never shimmer or alias.
+inline float eink_paper_grain(float2 localPt, float pxPerUnit) {
+    float mip = smoothstep(0.55, 2.2, pxPerUnit);
+    if (mip <= 0.001) { return 0.0; }
+    // ~0.42 pt electrophoretic microcapsule pitch + ~2.4 pt organic paper felt undulation.
+    float fine = eink_hash21(floor(localPt * 2.35)) - 0.5;
+    float fiber = eink_value_noise(localPt * 0.42) - 0.5;
+    return (fine * 0.62 + fiber * 0.38) * 2.0 * mip;
+}
+
+/// Interleaved Gradient Noise (Jimenez 2014): deterministic quasi-blue-noise in [0, 1).
+inline float eink_ign_noise(float2 fragPos) {
+    return fract(52.9829189 * fract(dot(fragPos, float2(0.06711056, 0.00583715))));
+}
+
+inline float3 theme_recolor(float3 linRgb, constant CameraUniforms &cam) {
+    float recolorMode = cam.recolorMode;
     if (recolorMode < 0.5) {
         // Warm paper mode: preserve exact PDF colors, gently warm pure black to press ink.
         float lum = dot(linRgb, float3(0.2126, 0.7152, 0.0722));
         return (lum < 0.01) ? float3(0.008, 0.008, 0.007) : linRgb;
     }
-    // Silver Point Dark mode: OKLab lightness transfer preserving hue & chroma.
+    if (recolorMode < 1.5) {
+        // Silver Point Dark mode: OKLab lightness transfer preserving hue & chroma.
+        float3 lab = linear_to_oklab(linRgb);
+        float L_bg = 0.215;   // #1b1b1b page sheet in dark mode
+        float L_ink = 0.885;  // #d8d8d6 Silver Point ink
+        float L_new = mix(L_ink, L_bg, clamp(lab.x, 0.0, 1.0));
+        float chroma = length(lab.yz);
+        float boost = (chroma > 0.02) ? 1.08 : 1.0;
+        return oklab_to_linear(float3(L_new, lab.y * boost, lab.z * boost));
+    }
     float3 lab = linear_to_oklab(linRgb);
-    float L_bg = 0.215;   // #1b1b1b page sheet in dark mode
-    float L_ink = 0.885;  // #d8d8d6 Silver Point ink
-    float L_new = mix(L_ink, L_bg, clamp(lab.x, 0.0, 1.0));
-    float chroma = length(lab.yz);
-    float boost = (chroma > 0.02) ? 1.08 : 1.0;
-    return oklab_to_linear(float3(L_new, lab.y * boost, lab.z * boost));
+    float contrastExp = max(cam.einkParams.w, 0.5);
+    float blackFloor = cam.einkTintScale.w;
+    if (recolorMode < 2.5) {
+        // E Ink Carta 1300 Monochrome: perceptual OKLab L -> linear reflectance with finite ink floor.
+        float L = pow(clamp(lab.x, 0.0, 1.0), contrastExp);
+        float y = L * L * L;
+        float lifted = mix(blackFloor, 1.0, y);
+        return cam.einkTintScale.rgb * lifted;
+    }
+    // E Ink Kaleido Color: muted CFA pigment chroma + gentle CFA darkening on saturated hues.
+    float chromaScale = cam.einkParams.x;
+    float c = length(lab.yz);
+    float cfaDarken = 1.0 - min(c * 0.45, 0.14);
+    float L = pow(clamp(lab.x * cfaDarken, 0.0, 1.0), contrastExp);
+    float3 mapped = oklab_to_linear(float3(L, lab.y * chromaScale, lab.z * chromaScale));
+    float3 lifted = mix(float3(blackFloor), float3(1.0), mapped);
+    return cam.einkTintScale.rgb * lifted;
 }
 
 // ---------------------------------------------------------------------------
@@ -176,9 +237,14 @@ fragment float4 desk_grid_fs(
         discard_fragment();
     }
 
-    float3 dotRgb = (d.recolorMode > 0.5)
-        ? float3(0.36, 0.36, 0.39)
-        : float3(0.32, 0.30, 0.27);
+    float3 dotRgb;
+    if (d.recolorMode >= 1.5) {
+        dotRgb = d.deskTintScale.rgb * 0.42;
+    } else if (d.recolorMode > 0.5) {
+        dotRgb = float3(0.36, 0.36, 0.39);
+    } else {
+        dotRgb = float3(0.32, 0.30, 0.27);
+    }
     float a = cov * d.gridOpacity;
     return float4(dotRgb * a, a);
 }
@@ -234,11 +300,17 @@ fragment float4 page_sheet_fs(
     float pxDist = outside * cam.pxPerUnit;
 
     if (outside <= 0.0) {
+        bool isEInk = (cam.recolorMode >= 1.5);
+        bool isDark = (!isEInk && cam.recolorMode > 0.5);
         float3 col = cam.paperColor.rgb;
+        if (isEInk && cam.einkGrain > 0.001) {
+            float g = eink_paper_grain(in.localPt, cam.pxPerUnit);
+            col *= (1.0 + g * cam.einkGrain * 0.032);
+        }
         if (in.dimAmount > 0.001) {
-            float3 deskCol = (cam.recolorMode > 0.5)
-                ? float3(0.011, 0.011, 0.012)
-                : float3(0.825, 0.818, 0.785);
+            float3 deskCol = isEInk
+                ? (cam.paperColor.rgb * cam.einkParams.z)
+                : (isDark ? float3(0.011, 0.011, 0.012) : float3(0.825, 0.818, 0.785));
             col = mix(col, deskCol, saturate(in.dimAmount) * 0.42);
         }
         // Subtle 1px inner border at all zooms.
@@ -246,9 +318,9 @@ fragment float4 page_sheet_fs(
                            min(in.localPt.y, in.pageSize.y - in.localPt.y));
         float edgePx = edgePt * cam.pxPerUnit;
         float borderMix = 1.0 - smoothstep(0.0, 1.25, edgePx);
-        float3 borderCol = (cam.recolorMode > 0.5)
-            ? float3(0.065, 0.065, 0.068)
-            : float3(0.68, 0.66, 0.61);
+        float3 borderCol = isEInk
+            ? (cam.paperColor.rgb * 0.62)
+            : (isDark ? float3(0.065, 0.065, 0.068) : float3(0.68, 0.66, 0.61));
         col = mix(col, borderCol, borderMix * (0.55 - saturate(in.dimAmount) * 0.25));
 
         // Chapter-start accent ribbon: visible in Overview / Mid-Zoom, fades completely in Reading view.
@@ -256,9 +328,14 @@ fragment float4 page_sheet_fs(
             float pagePxH = in.pageSize.y * cam.pxPerUnit;
             float ribbonFade = 1.0 - smoothstep(160.0, 340.0, pagePxH);
             if (ribbonFade > 0.01) {
-                float3 accent = (cam.recolorMode > 0.5)
-                    ? float3(0.82, 0.34, 0.14)
-                    : float3(0.88, 0.28, 0.08);
+                float3 accent;
+                if (isEInk) {
+                    accent = (cam.recolorMode < 2.5)
+                        ? (cam.einkTintScale.rgb * 0.26)
+                        : (cam.einkTintScale.rgb * float3(0.56, 0.34, 0.22));
+                } else {
+                    accent = isDark ? float3(0.82, 0.34, 0.14) : float3(0.88, 0.28, 0.08);
+                }
                 col = mix(col, accent, 0.82 * ribbonFade);
             }
         }
@@ -268,10 +345,23 @@ fragment float4 page_sheet_fs(
             float pagePxH = in.pageSize.y * cam.pxPerUnit;
             float borderW = (pagePxH < 120.0) ? 3.2 : (pagePxH < 360.0 ? 4.5 : 5.0);
             if (edgePx < borderW) {
-                // Hover preview highlight (~0.55) uses crisp mint/sky glow; current/active (1.0) uses warm Hoja orange.
-                float3 glow = (in.highlight < 0.78)
-                    ? ((cam.recolorMode > 0.5) ? float3(0.32, 0.78, 0.58) : float3(0.14, 0.60, 0.42))
-                    : float3(0.95, 0.42, 0.10);
+                float3 glow;
+                if (isEInk) {
+                    if (cam.recolorMode < 2.5) {
+                        glow = (in.highlight < 0.78)
+                            ? (cam.einkTintScale.rgb * 0.36)
+                            : (cam.einkTintScale.rgb * 0.16);
+                    } else {
+                        glow = (in.highlight < 0.78)
+                            ? (cam.einkTintScale.rgb * float3(0.32, 0.56, 0.44))
+                            : (cam.einkTintScale.rgb * float3(0.68, 0.36, 0.20));
+                    }
+                } else {
+                    // Hover preview highlight (~0.55) uses crisp mint/sky glow; current/active (1.0) uses warm Hoja orange.
+                    glow = (in.highlight < 0.78)
+                        ? (isDark ? float3(0.32, 0.78, 0.58) : float3(0.14, 0.60, 0.42))
+                        : float3(0.95, 0.42, 0.10);
+                }
                 float strength = (in.highlight < 0.78) ? 0.92 : (in.highlight * 0.92);
                 col = mix(col, glow, strength);
             }
@@ -283,11 +373,14 @@ fragment float4 page_sheet_fs(
     if (in.padPt <= 0.0) {
         discard_fragment();
     }
-    float shadowOffset = 4.0;
+    bool isEInkShadow = (cam.recolorMode >= 1.5);
+    bool isDarkShadow = (!isEInkShadow && cam.recolorMode > 0.5);
+    float shadowOffset = isEInkShadow ? 2.5 : 4.0;
     float2 sd = max(float2(-(in.localPt.x), -(in.localPt.y - shadowOffset)),
                     float2(in.localPt.x - in.pageSize.x, (in.localPt.y - shadowOffset) - in.pageSize.y));
     float sdist = length(max(sd, 0.0));
-    float a = exp(-sdist * 0.28) * ((cam.recolorMode > 0.5) ? 0.35 : 0.16);
+    float shadowStrength = isEInkShadow ? 0.12 : (isDarkShadow ? 0.35 : 0.16);
+    float a = exp(-sdist * (isEInkShadow ? 0.34 : 0.28)) * shadowStrength;
     a *= 1.0 - smoothstep(in.padPt * 0.6, in.padPt, outside);
     a *= (1.0 - saturate(in.dimAmount) * 0.55);
     if (a < 0.002 && pxDist > 1.5) {
@@ -363,7 +456,7 @@ vertex RectOut rect_vs(
     float2 p = center + corner * sz;
 
     float alpha = 1.0;
-    float3 rgb = theme_recolor(unpack_linear_rgb(r.rgba8, alpha), cam.recolorMode);
+    float3 rgb = theme_recolor(unpack_linear_rgb(r.rgba8, alpha), cam);
     alpha *= cam.focusFade;
 
     RectOut out;
@@ -383,6 +476,7 @@ fragment float4 rect_fs(RectOut in [[stage_in]]) {
 struct SlugOut {
     float4 position  [[position]];
     float2 em;
+    float2 localPt;
     float4 color     [[flat]];
     float4 banding   [[flat]];
     uint4  glyphData [[flat]];
@@ -419,6 +513,7 @@ vertex SlugOut slug_vs(
     if (abs(ndcC.x) - ndcH.x > 1.02 || abs(ndcC.y) - ndcH.y > 1.02) {
         out.position = float4(-2.0, -2.0, 0.0, 1.0);
         out.em = float2(0.0);
+        out.localPt = float2(0.0);
         out.color = float4(0.0);
         out.banding = float4(0.0);
         out.glyphData = uint4(0u);
@@ -431,10 +526,11 @@ vertex SlugOut slug_vs(
     float2 p = inst.origin + float2(a * e.x + c * e.y, b * e.x + d * e.y);
 
     float alpha = 1.0;
-    float3 rgb = theme_recolor(unpack_linear_rgb(inst.rgba8, alpha), cam.recolorMode);
+    float3 rgb = theme_recolor(unpack_linear_rgb(inst.rgba8, alpha), cam);
 
     out.position = float4((p + cam.pageOffset) * cam.zoomScale, 0.0, 1.0);
     out.em = e;
+    out.localPt = p;
     out.color = float4(rgb, alpha);
     out.banding = meta.bandTransform;
     out.glyphData = meta.glyphData;
@@ -590,8 +686,13 @@ fragment float4 slug_fs(
         discard_fragment();
     }
     coverage = pow(coverage, cam.gammaInv);
+    float3 rgb = in.color.rgb;
+    if (cam.recolorMode >= 1.5 && cam.einkGrain > 0.001) {
+        float g = eink_paper_grain(in.localPt, cam.pxPerUnit);
+        rgb *= (1.0 + g * cam.einkGrain * 0.016);
+    }
     float a = in.color.a * coverage * cam.focusFade;
-    return float4(in.color.rgb * a, a);
+    return float4(rgb * a, a);
 }
 
 // ---------------------------------------------------------------------------
@@ -606,6 +707,7 @@ struct RasterUniforms {
 struct RasterOut {
     float4 position [[position]];
     float2 uv;
+    float2 localPt;
 };
 
 vertex RasterOut raster_vs(
@@ -618,6 +720,7 @@ vertex RasterOut raster_vs(
     RasterOut out;
     out.position = float4((p + cam.pageOffset) * cam.zoomScale, 0.0, 1.0);
     out.uv = mix(ru.uvRect.xy, ru.uvRect.zw, corner);
+    out.localPt = p;
     return out;
 }
 
@@ -629,7 +732,42 @@ fragment float4 raster_fs(
     constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
     float4 tex = pageTex.sample(s, in.uv);
     float3 rgb = tex.rgb;
-    if (cam.recolorMode > 0.5) {
+    bool isEInk = (cam.recolorMode >= 1.5);
+    bool isDark = (!isEInk && cam.recolorMode > 0.5);
+    if (isEInk) {
+        float3 lab = linear_to_oklab(rgb);
+        float L = clamp(lab.x, 0.0, 1.0);
+        // Optional 16-level Carta 1300 quasi-blue-noise dithering ONLY on smooth shaded/photographic midtones
+        // (fwidth(L) gradient guard protects antialiased text edges and crisp line art on mixed PDFium pages).
+        if (cam.einkParams.y > 0.5) {
+            float gradL = fwidth(L);
+            float edgeGuard = 1.0 - smoothstep(0.04, 0.14, gradL);
+            float photoMask = smoothstep(0.05, 0.14, L) * (1.0 - smoothstep(0.90, 0.97, L)) * edgeGuard;
+            if (photoMask > 0.001) {
+                float noise = eink_ign_noise(in.position.xy) - 0.5;
+                float Lq = floor(L * 15.0 + 0.5 + noise * 0.85) / 15.0;
+                L = mix(L, clamp(Lq, 0.0, 1.0), photoMask);
+            }
+        }
+        float contrastExp = max(cam.einkParams.w, 0.5);
+        float blackFloor = cam.einkTintScale.w;
+        if (cam.recolorMode < 2.5) {
+            float Lc = pow(L, contrastExp);
+            float y = Lc * Lc * Lc;
+            rgb = cam.einkTintScale.rgb * mix(blackFloor, 1.0, y);
+        } else {
+            float chromaScale = cam.einkParams.x;
+            float c = length(lab.yz);
+            float cfaDarken = 1.0 - min(c * 0.45, 0.14);
+            float Lc = pow(clamp(L * cfaDarken, 0.0, 1.0), contrastExp);
+            float3 mapped = oklab_to_linear(float3(Lc, lab.y * chromaScale, lab.z * chromaScale));
+            rgb = cam.einkTintScale.rgb * mix(float3(blackFloor), float3(1.0), mapped);
+        }
+        if (cam.einkGrain > 0.001) {
+            float g = eink_paper_grain(in.localPt, cam.pxPerUnit);
+            rgb *= (1.0 + g * cam.einkGrain * 0.028);
+        }
+    } else if (isDark) {
         // Gentle OKLab darkening for white-background plots while preserving figure hues.
         float3 lab = linear_to_oklab(rgb);
         float chroma = length(lab.yz);
@@ -642,9 +780,9 @@ fragment float4 raster_fs(
         }
     }
     if (cam.focusFade < 0.999) {
-        float3 deskCol = (cam.recolorMode > 0.5)
-            ? float3(0.011, 0.011, 0.012)
-            : float3(0.825, 0.818, 0.785);
+        float3 deskCol = isEInk
+            ? (cam.paperColor.rgb * cam.einkParams.z)
+            : (isDark ? float3(0.011, 0.011, 0.012) : float3(0.825, 0.818, 0.785));
         float3 dimmedPaper = mix(cam.paperColor.rgb, deskCol, (1.0 - cam.focusFade) * 0.42);
         rgb = mix(dimmedPaper, rgb, cam.focusFade);
     }
@@ -715,7 +853,10 @@ fragment float4 annot_fs(
                 float edge = min(min(pxPos.x, pxSize.x - pxPos.x), min(pxPos.y, pxSize.y - pxPos.y));
                 if (edge < 1.5) {
                     float oa = 0.65;
-                    return float4(rgb * oa, oa);
+                    float3 outRgb = (cam.recolorMode >= 1.5)
+                        ? ((cam.recolorMode < 2.5) ? (cam.einkTintScale.rgb * 0.22) : (cam.einkTintScale.rgb * rgb))
+                        : rgb;
+                    return float4(outRgb * oa, oa);
                 }
             }
             discard_fragment();
@@ -755,6 +896,25 @@ fragment float4 annot_fs(
 
     if (a <= 0.002) {
         discard_fragment();
+    }
+    if (cam.recolorMode >= 1.5) {
+        if (cam.recolorMode < 2.5) {
+            // Carta 1300 monochrome: archival stone wash for highlights, crisp graphite for underlines/selection.
+            float3 pigment = (in.style == 1u || in.style == 2u)
+                ? (cam.einkTintScale.rgb * 0.22)
+                : ((in.style == 3u) ? (cam.einkTintScale.rgb * 0.56) : (cam.einkTintScale.rgb * 0.68));
+            float aScaled = (in.style == 0u) ? (a * 0.68) : a;
+            return float4(pigment * aScaled, aScaled);
+        } else {
+            // Kaleido Color: muted physical highlighter pigment scaled to virtual paper luminance.
+            float3 lab = linear_to_oklab(rgb);
+            float cScale = max(cam.einkParams.x * 1.25, 0.34);
+            float L = clamp(lab.x * 0.90, 0.20, 0.88);
+            float3 muted = oklab_to_linear(float3(L, lab.y * cScale, lab.z * cScale));
+            float3 lifted = mix(float3(cam.einkTintScale.w), float3(1.0), muted);
+            float3 pigment = cam.einkTintScale.rgb * lifted;
+            return float4(pigment * a, a);
+        }
     }
     return float4(rgb * a, a);
 }

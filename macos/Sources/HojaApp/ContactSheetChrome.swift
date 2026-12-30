@@ -271,7 +271,7 @@ struct TopBreadcrumbBarView: View {
     @State private var pillHovered = false
 
     private var visible: Bool {
-        vm.isChromeVisible || vm.isOverview || vm.showSearch || vm.showChapterPicker || vm.showZoomMenu
+        vm.isChromeVisible || vm.isOverview || vm.showSearch || vm.showChapterPicker || vm.showZoomMenu || vm.showEInkLab
     }
 
     private var chapterCount: Int { vm.store?.chapters.count ?? 0 }
@@ -310,6 +310,7 @@ struct TopBreadcrumbBarView: View {
                     Button {
                         vm.showSearch = false
                         vm.showZoomMenu = false
+                        vm.showEInkLab = false
                         vm.showChapterPicker.toggle()
                         if vm.showChapterPicker {
                             vm.revealChrome(autoHide: false)
@@ -417,6 +418,7 @@ struct TopBreadcrumbBarView: View {
                     ) {
                         vm.showChapterPicker = false
                         vm.showZoomMenu = false
+                        vm.showEInkLab = false
                         vm.showSearch.toggle()
                         if vm.showSearch { vm.revealChrome(autoHide: false) }
                     }
@@ -430,8 +432,19 @@ struct TopBreadcrumbBarView: View {
                     }
 
                     PillIconButton(
-                        systemName: vm.darkMode ? "sun.max" : "moon",
-                        helpText: vm.darkMode ? "Warm paper (T)" : "Silver Point OKLab dark (T)"
+                        systemName: "slider.horizontal.3",
+                        active: vm.showEInkLab,
+                        badgeDot: vm.readingTheme.isEInk,
+                        helpText: vm.readingTheme.isEInk
+                            ? "\(vm.readingTheme.displayName) · Paper & E Ink Lab (⇧E)"
+                            : "Paper & E Ink Lab (⇧E) · Toggle E Ink (E)"
+                    ) {
+                        vm.toggleEInkLab()
+                    }
+
+                    PillIconButton(
+                        systemName: vm.readingTheme.symbolName,
+                        helpText: "Theme: \(vm.readingTheme.displayName) · Next: \(vm.readingTheme.nextTheme.displayName) (T)"
                     ) {
                         vm.toggleTheme()
                     }
@@ -904,6 +917,7 @@ struct BottomContactSheetPillView: View {
                 Button {
                     vm.showSearch = false
                     vm.showChapterPicker = false
+                    vm.showEInkLab = false
                     vm.showZoomMenu.toggle()
                 } label: {
                     HStack(spacing: 4) {

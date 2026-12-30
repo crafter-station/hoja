@@ -294,7 +294,9 @@ final class PreviewRenderer {
             recolorMode: darkMode ? 1.0 : 0.0,
             lodStride: 1,
             focusFade: 1.0,
-            pad1: 0
+            einkGrain: 0.0,
+            einkTintScale: SIMD4<Float>(1, 1, 1, 0),
+            einkParams: SIMD4<Float>(0, 0, 1, 1)
         )
 
         let sheetOut = singleSheetBuffer.contents().bindMemory(to: PageSheetGPU.self, capacity: 1)
@@ -472,7 +474,9 @@ final class PreviewRenderer {
             recolorMode: darkMode ? 1.0 : 0.0,
             lodStride: 1,
             focusFade: 1.0,
-            pad1: 0
+            einkGrain: 0.0,
+            einkTintScale: SIMD4<Float>(1, 1, 1, 0),
+            einkParams: SIMD4<Float>(0, 0, 1, 1)
         )
 
         let rpd = MTLRenderPassDescriptor()
