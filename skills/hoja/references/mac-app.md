@@ -23,6 +23,13 @@ Always pass an absolute path to `hoja-mac` (supports `.pdf`, `.epub`, and `.hoja
 # Start in Silver Point OKLab dark mode
 ~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --dark
 
+# Start in Natural Book Paper (adaptive cellulose + 3D page-vault lighting)
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --book
+
+# Start in E Ink Carta 1300 monochrome or E Ink Kaleido Color mode (ambient ALS)
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --eink
+~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --kaleido
+
 # Force re-indexing if a PDF or EPUB changed in place (normally handled automatically)
 ~/.local/bin/hoja-mac "/abs/path/to/manual.pdf" --rebuild
 
@@ -62,13 +69,16 @@ Always pass an absolute path to `hoja-mac` (supports `.pdf`, `.epub`, and `.hoja
 | Click / drag ticks | Fly straight to that page at 120 FPS |
 | Top breadcrumb pill / `C` / `⌘\` | **Visual Chapter Switcher** with live Metal thumbnails + filter |
 | `⌘K` / `⌘F` / `/` | **Sub-ms Spotlight** search with live right-hand GPU preview (`p 42` jumps to page 42) |
-| `1` / `2` | Single-page reading / 2-page spread |
-| `←` `→` / `↑` `↓` / `Space` | Smooth page turns and reading scroll |
+| `1` / `2` | Physical Codex full-height 1-page open-book focus (`glide -> 3D curl`) / 2-page spread (`pinned spine`) |
+| `←` `→` / `↑` `↓` / `Space` / trackpad swipe | Smooth page turns (1:1 horizontal trackpad scrub, silent spine-locked skim when held) and reading scroll |
 | `[` `]` / `⌥←` `⌥→` | Previous / next chapter |
 | `⌫` / `⌘[` / `⌘]` | Jump-history back / forward |
-| `T` | Instant `0 ms` **Warm Paper <-> Silver Point OKLab Dark** |
+| `T` | Cycle reading theme (**Warm Paper -> Silver Point Dark -> Natural Book Paper -> E Ink Carta 1300 -> E Ink Kaleido Color**) |
+| `E` | Instant toggle **Natural Book Paper / E Ink (Carta / Kaleido)** <-> **Warm Paper / Dark** |
+| `S` | Toggle layered **Page-Turn Paper Foley** sound (OFF by default, auto-softens `-6 dB` over rapid turns) |
+| `⇧E` / top sliders icon | Open **Paper & E Ink Lab** popover (live ALS lux/CCT/WR telemetry, **Match Room Light** 1-shot FaceTime probe, Light Angle, Page Vault & Falloff, Physical Book & Cover parity, Frontlight, Contrast, Cellulose Grain, 16-Level Photo Dither, Kaleido Chroma, Glossy/Nano-Texture, opt-in Mac Backlight Sync) |
 | `⌘O` | Open another PDF |
-| `D` | Toggle Metal performance HUD |
+| `D` | Toggle Metal & ALS optical telemetry HUD |
 
 ## Cache & Paths
 

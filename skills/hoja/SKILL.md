@@ -24,6 +24,8 @@ Two complementary surfaces, one local-first reading desk:
   - Frame a chapter Contact Sheet: `--chapter 3`
   - Open pre-filled Spotlight search: `--search "working memory"`
   - Start in OKLab dark mode: `--dark`
+  - Start in Natural Book Paper (adaptive cellulose + 3D page-vault lighting): `--book`
+  - Start in E Ink Carta 1300 monochrome or E Ink Kaleido Color: `--eink` / `--kaleido`
   - Also supports Finder **Open With -> Hoja**, Dock drag-and-drop, and `⌘O` inside the app.
 
 - **Agent needs to read text/equations headlessly, write annotations, render non-PDFs, or user explicitly asks for Rex / terminal pane:**
